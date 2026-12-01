@@ -39,6 +39,7 @@ import 'util/remote_input.dart';
 import 'util/rich_text_markup.dart';
 import 'util/server_time.dart';
 import 'util/sounds.dart';
+import 'util/sounds_catalog.dart';
 import 'util/throttle.dart';
 import 'util/ui_overlay_pause.dart';
 import 'util/recv_media_stream.dart';
@@ -56,6 +57,7 @@ import 'util/media_cache.dart';
 import 'util/media_kind.dart';
 import 'util/media_transfer_progress.dart';
 import 'util/media_upload.dart';
+import 'util/message_entrance_style.dart';
 import 'util/mobile_app_lifecycle.dart';
 import 'util/video_cache.dart';
 import 'util/shared_intent.dart';
@@ -2509,6 +2511,9 @@ class PrivetState extends ChangeNotifier {
   /// Play a sound on incoming messages (device-local, default on).
   bool soundEnabled = true;
 
+  /// Which incoming-message ding to play (device-local).
+  String messageSoundId = defaultMessageSoundId;
+
   /// Show OS/browser notification toasts on incoming messages (device-local).
   bool notificationsEnabled = true;
 
@@ -2571,6 +2576,9 @@ class PrivetState extends ChangeNotifier {
 
   /// Accent option id (device-local). Distinguishes Yellow vs Tape (same hue).
   String accentId = 'lime';
+
+  /// How new bubbles enter the open chat (device-local).
+  MessageEntranceStyle messageEntranceStyle = MessageEntranceStyle.defaultStyle;
 
   /// Chat background id (device-local). `none`, `doodle:*`, `soft:*`, `custom`.
   String chatWallpaperId = ChatWallpaperCatalog.noneId;
@@ -2962,6 +2970,10 @@ class PrivetState extends ChangeNotifier {
     _loadAiProfiles(prefs);
     aiEnabled = prefs.getBool('privet_ai_enabled') ?? false;
     soundEnabled = prefs.getBool('privet_sound_enabled') ?? true;
+    messageSoundId = resolveMessageSoundId(
+      prefs.getString('privet_message_sound_id'),
+    );
+    setActiveMessageSoundId(messageSoundId);
     notificationsEnabled =
         prefs.getBool('privet_notifications_enabled') ?? true;
     autocompleteEnabled = prefs.getBool('privet_autocomplete_enabled') ?? true;
@@ -2983,6 +2995,9 @@ class PrivetState extends ChangeNotifier {
     );
     setCustomShortcodes(activeCustomShortcodePairs(customShortcodes));
     themeMode = _themeModeFromStorage(prefs.getString('privet_theme_mode'));
+    messageEntranceStyle = MessageEntranceStyle.fromStorage(
+      prefs.getString('privet_message_entrance'),
+    );
     chatWallpaperId = ChatWallpaperCatalog.byId(
       prefs.getString('privet_chat_wallpaper'),
     ).id;
@@ -3095,6 +3110,14 @@ class PrivetState extends ChangeNotifier {
     notifySession();
     final prefs = await _prefs();
     await prefs.setBool('privet_sound_enabled', value);
+  }
+
+  Future<void> setMessageSoundId(String id) async {
+    messageSoundId = resolveMessageSoundId(id);
+    setActiveMessageSoundId(messageSoundId);
+    notifySession();
+    final prefs = await _prefs();
+    await prefs.setString('privet_message_sound_id', messageSoundId);
   }
 
   Future<void> setNotificationsEnabled(bool value) async {
@@ -3509,6 +3532,16 @@ class PrivetState extends ChangeNotifier {
     notifySession();
     final prefs = await _prefs();
     await prefs.setString('privet_theme_mode', value.name);
+  }
+
+  Future<void> setMessageEntranceStyle(MessageEntranceStyle value) async {
+    if (messageEntranceStyle == value) return;
+    messageEntranceStyle = value;
+    _bump(sessionTick);
+    _bump(chatTick);
+    super.notifyListeners();
+    final prefs = await _prefs();
+    await prefs.setString('privet_message_entrance', value.id);
   }
 
   Future<void> setChatWallpaper(String id) async {
@@ -6841,10 +6874,16 @@ Examples:
       // Keep optimistic local rows (active send) in sync without marking loaded.
       if (messagesByChat.containsKey(chatId)) {
         final list = List<ChatMessage>.from(messagesByChat[chatId]!);
-        if (clientId != null) {
-          list.removeWhere((m) => m.id == clientId);
-        }
-        if (!list.any((m) => m.id == message.id)) {
+        final optimisticIdx =
+            clientId == null ? -1 : list.indexWhere((m) => m.id == clientId);
+        if (optimisticIdx >= 0) {
+          final existingServer = list.indexWhere((m) => m.id == message.id);
+          if (existingServer >= 0 && existingServer != optimisticIdx) {
+            list.removeAt(optimisticIdx);
+          } else {
+            list[optimisticIdx] = message;
+          }
+        } else if (!list.any((m) => m.id == message.id)) {
           list.add(message);
           list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
         }
@@ -6857,12 +6896,24 @@ Examples:
       }
     } else {
       final list = List<ChatMessage>.from(messagesByChat[chatId] ?? []);
-      if (clientId != null) {
-        list.removeWhere((m) => m.id == clientId);
-      }
-      isNew = !list.any((m) => m.id == message.id);
-      if (isNew) {
-        list.add(message);
+      // Prefer in-place swap of the optimistic row so the bubble keeps its
+      // list slot (avoids a remove+append jerk on own sends).
+      final optimisticIdx =
+          clientId == null ? -1 : list.indexWhere((m) => m.id == clientId);
+      if (optimisticIdx >= 0) {
+        final existingServer = list.indexWhere((m) => m.id == message.id);
+        if (existingServer >= 0 && existingServer != optimisticIdx) {
+          list.removeAt(optimisticIdx);
+          isNew = false;
+        } else {
+          list[optimisticIdx] = message;
+          isNew = true;
+        }
+      } else {
+        isNew = !list.any((m) => m.id == message.id);
+        if (isNew) {
+          list.add(message);
+        }
       }
       messagesByChat[chatId] = list;
     }

@@ -1,7 +1,7 @@
 name: privet
 description: Privet messenger — Android, Web, Windows, Linux
 publish_to: 'none'
-version: 0.1.43+28
+version: 0.1.44+29
 
 environment:
   sdk: ^3.12.2
@@ -54,11 +54,12 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # Message tone: embedded as data URI on web; WAV twin on native.
+  # Message tones: selectable WAVs (native) / MP3s (web) under sounds/message/.
   # Incoming ringtone: MP3 on web, WAV on native. Outgoing: random classical MP3s.
   assets:
     - assets/sounds/message-notification.mp3
     - assets/sounds/message-notification.wav
+    - assets/sounds/message/
     - assets/sounds/incoming_call.mp3
     - assets/sounds/incoming_call.wav
     - assets/sounds/outgoing/

@@ -4,6 +4,151 @@
 const incomingCallAssetMp3 = 'sounds/incoming_call.mp3';
 const incomingCallAssetWav = 'sounds/incoming_call.wav';
 
+/// One selectable incoming-message ding.
+class MessageSoundOption {
+  const MessageSoundOption({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.assetWav,
+    required this.assetMp3,
+  });
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final String assetWav;
+  final String assetMp3;
+}
+
+const defaultMessageSoundId = 'classic';
+
+/// Incoming message tones shown in Settings.
+const messageSoundOptions = <MessageSoundOption>[
+  MessageSoundOption(
+    id: 'classic',
+    title: 'Classic',
+    subtitle: 'Current Privet ding',
+    assetWav: 'sounds/message/classic.wav',
+    assetMp3: 'sounds/message/classic.mp3',
+  ),
+  MessageSoundOption(
+    id: 'soft_rise',
+    title: 'Soft rise',
+    subtitle: 'Two soft tones rising',
+    assetWav: 'sounds/message/soft_rise.wav',
+    assetMp3: 'sounds/message/soft_rise.mp3',
+  ),
+  MessageSoundOption(
+    id: 'glass_ping',
+    title: 'Glass ping',
+    subtitle: 'Single glass ping',
+    assetWav: 'sounds/message/glass_ping.wav',
+    assetMp3: 'sounds/message/glass_ping.mp3',
+  ),
+  MessageSoundOption(
+    id: 'marimba',
+    title: 'Marimba',
+    subtitle: 'Double marimba hit',
+    assetWav: 'sounds/message/marimba.wav',
+    assetMp3: 'sounds/message/marimba.mp3',
+  ),
+  MessageSoundOption(
+    id: 'crystal',
+    title: 'Crystal',
+    subtitle: 'Bright crystal with echo',
+    assetWav: 'sounds/message/crystal.wav',
+    assetMp3: 'sounds/message/crystal.mp3',
+  ),
+  MessageSoundOption(
+    id: 'soft_drop',
+    title: 'Soft drop',
+    subtitle: 'High then low, friendly',
+    assetWav: 'sounds/message/soft_drop.wav',
+    assetMp3: 'sounds/message/soft_drop.mp3',
+  ),
+  MessageSoundOption(
+    id: 'warm_knock',
+    title: 'Warm knock',
+    subtitle: 'Warm muted knock',
+    assetWav: 'sounds/message/warm_knock.wav',
+    assetMp3: 'sounds/message/warm_knock.mp3',
+  ),
+  MessageSoundOption(
+    id: 'beep',
+    title: 'Beep',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/beep.wav',
+    assetMp3: 'sounds/message/beep.mp3',
+  ),
+  MessageSoundOption(
+    id: 'chirp',
+    title: 'Chirp',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/chirp.wav',
+    assetMp3: 'sounds/message/chirp.mp3',
+  ),
+  MessageSoundOption(
+    id: 'crystal_phone',
+    title: 'Crystal (phone)',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/crystal_phone.wav',
+    assetMp3: 'sounds/message/crystal_phone.mp3',
+  ),
+  MessageSoundOption(
+    id: 'fade_in',
+    title: 'Fade in',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/fade_in.wav',
+    assetMp3: 'sounds/message/fade_in.mp3',
+  ),
+  MessageSoundOption(
+    id: 'frog',
+    title: 'Frog',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/frog.wav',
+    assetMp3: 'sounds/message/frog.mp3',
+  ),
+  MessageSoundOption(
+    id: 'harp',
+    title: 'Harp',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/harp.wav',
+    assetMp3: 'sounds/message/harp.mp3',
+  ),
+  MessageSoundOption(
+    id: 'moment',
+    title: 'Moment',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/moment.wav',
+    assetMp3: 'sounds/message/moment.mp3',
+  ),
+  MessageSoundOption(
+    id: 'wind_chime',
+    title: 'Wind chimes',
+    subtitle: 'From phone notifications',
+    assetWav: 'sounds/message/wind_chime.wav',
+    assetMp3: 'sounds/message/wind_chime.mp3',
+  ),
+];
+
+final Map<String, MessageSoundOption> _messageSoundById = {
+  for (final o in messageSoundOptions) o.id: o,
+};
+
+String resolveMessageSoundId(String? id) {
+  if (id != null && _messageSoundById.containsKey(id)) return id;
+  return defaultMessageSoundId;
+}
+
+MessageSoundOption messageSoundOption(String? id) {
+  return _messageSoundById[resolveMessageSoundId(id)]!;
+}
+
+String messageSoundAssetWav(String? id) => messageSoundOption(id).assetWav;
+
+String messageSoundAssetMp3(String? id) => messageSoundOption(id).assetMp3;
+
 /// Classical pieces for outgoing ringback — one is picked at random each time.
 const outgoingCallAssets = <String>[
   'sounds/outgoing/01.mp3',

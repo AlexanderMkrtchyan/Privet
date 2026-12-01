@@ -7,18 +7,20 @@ import 'sounds_catalog.dart';
 import 'sounds_tones.dart';
 
 AudioPlayer? _msgPlayer;
+AudioPlayer? _previewPlayer;
 AudioPlayer? _ringPlayer;
 AudioPlayer? _outPlayer;
 StreamSubscription<void>? _outCompleteSub;
 bool _ringing = false;
 bool _outgoing = false;
 bool _tonesSuppressed = false;
+bool _msgPrimed = false;
 int _outgoingGen = 0;
+int _previewGen = 0;
 DateTime? _lastMsgPlayAt;
 final Set<String> _recentMsgSoundKeys = <String>{};
 final math.Random _rng = math.Random();
-
-const _messageAsset = 'sounds/message-notification.wav';
+String _messageSoundId = defaultMessageSoundId;
 
 Future<AudioPlayer> _ensureMessagePlayer() async {
   final existing = _msgPlayer;
@@ -30,16 +32,39 @@ Future<AudioPlayer> _ensureMessagePlayer() async {
   return p;
 }
 
+Future<AudioPlayer> _ensurePreviewPlayer() async {
+  final existing = _previewPlayer;
+  if (existing != null) return existing;
+  final p = AudioPlayer();
+  await p.setReleaseMode(ReleaseMode.stop);
+  await p.setVolume(1.0);
+  _previewPlayer = p;
+  return p;
+}
+
+String _messageAssetWav([String? id]) =>
+    messageSoundAssetWav(id ?? _messageSoundId);
+
+/// Keep the native player in sync with Settings.
+void setActiveMessageSoundId(String id) {
+  _messageSoundId = resolveMessageSoundId(id);
+}
+
 /// Warm audio under a user gesture so the first ding is not delayed.
+/// Idempotent — never stops an in-flight message/preview play.
 void unlockNotificationAudio() {
+  if (_msgPrimed) return;
+  _msgPrimed = true;
   unawaited(() async {
     try {
       final p = await _ensureMessagePlayer();
       await p.setVolume(0.001);
-      await p.play(AssetSource(_messageAsset));
+      await p.play(AssetSource(_messageAssetWav()));
       await p.stop();
       await p.setVolume(1.0);
-    } catch (_) {}
+    } catch (_) {
+      _msgPrimed = false;
+    }
   }());
 }
 
@@ -66,7 +91,22 @@ void playMessageSound({String? messageId}) {
       final p = await _ensureMessagePlayer();
       await p.stop();
       await p.setVolume(1.0);
-      await p.play(AssetSource(_messageAsset));
+      await p.play(AssetSource(_messageAssetWav()));
+    } catch (_) {}
+  }());
+}
+
+/// Settings preview — dedicated player so unlock/message paths cannot abort it.
+void previewMessageSound(String id) {
+  final gen = ++_previewGen;
+  unawaited(() async {
+    try {
+      final p = await _ensurePreviewPlayer();
+      if (gen != _previewGen) return;
+      await p.stop();
+      if (gen != _previewGen) return;
+      await p.setVolume(1.0);
+      await p.play(AssetSource(_messageAssetWav(id)));
     } catch (_) {}
   }());
 }

@@ -24,6 +24,7 @@ int _outgoingGen = 0;
 DateTime? _lastMsgPlayAt;
 final Set<String> _recentMsgSoundKeys = <String>{};
 final math.Random _rng = math.Random();
+String _messageSoundId = defaultMessageSoundId;
 
 /// Absolute URL — Chrome resolves relative asset paths inconsistently after
 /// async media prompts; origin-absolute paths stay stable.
@@ -32,12 +33,31 @@ String _assetUrl(String assetPath) {
   return '$origin/assets/assets/$assetPath';
 }
 
+String _messageSrc([String? id]) =>
+    _assetUrl(messageSoundAssetMp3(id ?? _messageSoundId));
+
+/// Keep the web player in sync with Settings.
+void setActiveMessageSoundId(String id) {
+  final next = resolveMessageSoundId(id);
+  if (_messageSoundId == next) return;
+  _messageSoundId = next;
+  final el = _msgEl;
+  if (el == null) return;
+  try {
+    el.pause();
+  } catch (_) {}
+  el
+    ..src = _messageSrc(next)
+    ..load();
+  _msgPrimed = false;
+}
+
 html.AudioElement _messageAudio() {
   final existing = _msgEl;
   if (existing != null) return existing;
   final a = html.AudioElement()
     ..preload = 'auto'
-    ..src = _messageDataUri;
+    ..src = _messageSrc();
   _msgEl = a;
   return a;
 }
@@ -190,11 +210,32 @@ void playMessageSound({String? messageId}) {
     try {
       a.pause();
     } catch (_) {}
+    final src = _messageSrc();
+    if (a.currentSrc.isEmpty || !a.currentSrc.endsWith(messageSoundAssetMp3(_messageSoundId))) {
+      a.src = src;
+      a.load();
+    }
     a
       ..volume = 1.0
       ..currentTime = 0;
     // Never retry-play on failure — a second play was the double-ding bug.
     // Autoplay unlock happens via unlockNotificationAudio on user gestures.
+    unawaited(a.play().catchError((_) {}));
+  } catch (_) {}
+}
+
+/// Settings preview — plays [id] once without message-id dedupe.
+void previewMessageSound(String id) {
+  try {
+    final a = _messageAudio();
+    try {
+      a.pause();
+    } catch (_) {}
+    a
+      ..src = _messageSrc(id)
+      ..load()
+      ..volume = 1.0
+      ..currentTime = 0;
     unawaited(a.play().catchError((_) {}));
   } catch (_) {}
 }
@@ -447,11 +488,3 @@ Uint8List _wrapWav(Int16List pcm, int sampleRate) {
   }
   return bytes.buffer.asUint8List();
 }
-
-// ignore: non_constant_identifier_names
-String get _messageDataUri =>
-    'data:audio/mpeg;base64,${_messageMp3Base64}';
-
-/// Source: assets/sounds/message-notification.mp3
-const _messageMp3Base64 =
-    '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';

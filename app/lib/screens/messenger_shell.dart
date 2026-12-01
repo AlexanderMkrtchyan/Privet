@@ -72,9 +72,12 @@ import '../widgets/english_trainer_ui.dart';
 import '../widgets/pronunciation_coach_dialog.dart';
 import '../widgets/kolobok_plain_text.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/message_entrance.dart';
 import '../widgets/selectable_markup_text.dart';
 import '../widgets/message_font_picker.dart';
+import '../widgets/message_tone_picker.dart';
 import '../widgets/screen_share_picker.dart';
+import '../widgets/settings_shell.dart';
 import '../widgets/terminal_block_caret.dart';
 import '../widgets/user_name.dart';
 import '../widgets/typing_indicator.dart';
@@ -1869,12 +1872,7 @@ class InboxPane extends StatelessWidget {
   Future<void> _showProfile(BuildContext context) async {
     final me = state.user;
     if (me == null) return;
-    // Opening the sheet used to await two network calls (AI status +
-    // update check) before the animation started, which made the click
-    // feel like ~2fps. Kick both off in the background instead — the
-    // sheet reacts to `state` as they finish.
-    // Compile-time fallback so Profile never shows a bare "Privet" while
-    // PackageInfo resolves (or if it fails on a given desktop install).
+    // Kick slow work off the open path — sheet reacts as results arrive.
     final versionLabelFuture = PackageInfo.fromPlatform()
         .then(
           (info) => formatPrivetVersionLabel(
@@ -1898,16 +1896,16 @@ class InboxPane extends StatelessWidget {
     var updateStatus = AppUpdateStatus.unavailable;
     var subscribedToVersion = false;
     var subscribedToUpdate = false;
+    var category = SettingsCategory.profile;
+    final settingsRefresh = ValueNotifier<int>(0);
+
     await showPrivetSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: PrivetTheme.panel,
       showDragHandle: true,
+      desktopMaxWidth: 800,
       builder: (ctx) {
-        // Listening to the whole `state` here caused the entire
-        // 500-line sheet to rebuild on every notifyListeners tick
-        // (typing, presence, WS pings). Scope down to the ticks that
-        // actually change what this sheet renders.
         return ListenableBuilder(
           listenable: Listenable.merge([state.sessionTick, state.shellTick]),
           builder: (ctx, _) {
@@ -1941,819 +1939,866 @@ class InboxPane extends StatelessWidget {
                         me.avatarUrl == null
                     ? null
                     : state.api.absoluteMediaUrl(me.avatarUrl);
-                return Padding(
-                  padding: EdgeInsets.only(
-                    left: 20,
-                    right: 20,
-                    bottom: MediaQuery.viewInsetsOf(ctx).bottom + 24,
-                  ),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'Your profile',
-                          textAlign: TextAlign.center,
-                          style: GoogleFonts.syne(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                          ),
+                final masterDetail = privetPreferDesktopPopups(ctx);
+                void refresh(VoidCallback fn) {
+                  setSheet(fn);
+                  settingsRefresh.value++;
+                }
+
+                Widget profilePane() {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: PrivetAvatar(
+                          name: previewName,
+                          hue: me.avatarHue,
+                          avatarUrl: previewUrl,
+                          avatarImage: pendingAvatarBytes == null
+                              ? null
+                              : MemoryImage(pendingAvatarBytes!),
+                          size: 72,
+                          online: true,
                         ),
-                        const SizedBox(height: 16),
-                        Center(
-                          child: PrivetAvatar(
-                            name: previewName,
-                            hue: me.avatarHue,
-                            avatarUrl: previewUrl,
-                            avatarImage: pendingAvatarBytes == null
-                                ? null
-                                : MemoryImage(pendingAvatarBytes!),
-                            size: 72,
-                            online: true,
-                          ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '@${me.handle}',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: PrivetTheme.mist),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        versionLabel.isEmpty
+                            ? 'Privet'
+                            : 'Privet $versionLabel',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 12,
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '@${me.handle}',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: PrivetTheme.mist),
+                      ),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: nameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Display name',
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          versionLabel.isEmpty
-                              ? 'Privet'
-                              : 'Privet $versionLabel',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: PrivetTheme.mist,
-                            fontSize: 12,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: nameCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Display name',
-                          ),
-                          onChanged: (_) => setSheet(() {}),
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: () async {
-                                  final file = await pickImageNative();
-                                  if (file == null) return;
-                                  setSheet(() {
-                                    pendingAvatarBytes = file.bytes;
-                                    pendingAvatarFilename = file.filename;
-                                    pendingAvatarMime = file.mimeType;
-                                    pendingClearAvatar = false;
-                                  });
-                                },
-                                icon: const Icon(Icons.photo_camera_outlined),
-                                label: const Text('Photo'),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            if (showRemove)
-                              TextButton(
-                                onPressed: () {
-                                  setSheet(() {
-                                    pendingAvatarBytes = null;
-                                    pendingAvatarFilename = null;
-                                    pendingClearAvatar = true;
-                                  });
-                                },
-                                child: const Text('Remove'),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 20),
-                        Text(
-                          'Privet AI',
-                          style: GoogleFonts.syne(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                          decoration: BoxDecoration(
-                            color: PrivetTheme.panelElevated,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: PrivetTheme.line),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(
-                                    enabled && active != null && active.isReady
-                                        ? Icons.check_circle_outline_rounded
-                                        : Icons.key_off_rounded,
-                                    size: 18,
-                                    color:
-                                        enabled &&
-                                            active != null &&
-                                            active.isReady
-                                        ? PrivetTheme.signal
-                                        : PrivetTheme.mist,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      inUseLabel,
-                                      style: TextStyle(
-                                        color:
-                                            enabled &&
-                                                active != null &&
-                                                active.isReady
-                                            ? PrivetTheme.paper
-                                            : PrivetTheme.mist,
-                                        height: 1.35,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                'Add one or more AIs, then toggle which one is active.\n\n'
-                                '• Gemini: API key (AIza…) + model\n'
-                                '• OpenAI-compatible: API key + base URL + model '
-                                '(OpenAI, DeepSeek, Groq, OpenRouter, Ollama, …)\n\n'
-                                '• # question — shared grouped Q+A\n'
-                                '• #me question — only you\n\n'
-                                'Keys stay on this device.',
-                                style: TextStyle(
-                                  color: PrivetTheme.mist,
-                                  height: 1.4,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        if (state.aiProfiles.isEmpty)
-                          Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              'No AIs yet — tap Add AI.',
-                              style: TextStyle(color: PrivetTheme.mist),
+                        onChanged: (_) => refresh(() {}),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                final file = await pickImageNative();
+                                if (file == null) return;
+                                refresh(() {
+                                  pendingAvatarBytes = file.bytes;
+                                  pendingAvatarFilename = file.filename;
+                                  pendingAvatarMime = file.mimeType;
+                                  pendingClearAvatar = false;
+                                });
+                              },
+                              icon: const Icon(Icons.photo_camera_outlined),
+                              label: const Text('Photo'),
                             ),
                           ),
-                        for (final p in state.aiProfiles)
-                          // IconButtons must sit outside RadioListTile — on web,
-                          // secondary/trailing inside the tile swallows taps
-                          // (MergeSemantics / ensureSemantics).
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
-                                child: RadioListTile<String>(
-                                  contentPadding: EdgeInsets.zero,
-                                  dense: true,
-                                  value: p.id,
-                                  groupValue:
-                                      state.activeAiProfileId ??
-                                      state.aiProfiles.first.id,
-                                  activeColor: PrivetTheme.signal,
-                                  title: Text(
-                                    p.displayName,
-                                    style: GoogleFonts.ibmPlexSans(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    [
-                                      p.maskedKey,
-                                      if (p.baseUrl.trim().isNotEmpty)
-                                        p.baseUrl.trim(),
-                                    ].join(' · '),
-                                    style: TextStyle(
-                                      color: PrivetTheme.mist,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  onChanged: (id) async {
-                                    if (id == null) return;
-                                    await state.setActiveAiProfile(id);
-                                    setSheet(() {});
-                                  },
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: 'Edit',
-                                visualDensity: VisualDensity.compact,
-                                onPressed: () async {
-                                  await _editAiProfileDialog(ctx, existing: p);
-                                  setSheet(() {});
-                                },
-                                icon: const Icon(Icons.edit_outlined, size: 20),
-                              ),
-                              IconButton(
-                                tooltip: 'Remove',
-                                visualDensity: VisualDensity.compact,
-                                onPressed: () async {
-                                  await state.deleteAiProfile(p.id);
-                                  setSheet(() {
-                                    enabled = state.aiEnabled && state.aiActive;
-                                  });
-                                },
-                                icon: const Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 20,
-                                ),
-                              ),
-                            ],
-                          ),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: () async {
-                              await _editAiProfileDialog(context);
-                              setSheet(() {});
-                            },
-                            icon: const Icon(Icons.add_rounded),
-                            label: const Text('Add AI'),
-                          ),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Enable Privet AI'),
-                          subtitle: Text(
-                            state.aiProfiles.isEmpty
-                                ? 'Add an AI first'
-                                : 'Active: ${state.aiModelLabel.isEmpty ? '—' : state.aiModelLabel}',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
+                          const SizedBox(width: 8),
+                          if (showRemove)
+                            TextButton(
+                              onPressed: () {
+                                refresh(() {
+                                  pendingAvatarBytes = null;
+                                  pendingAvatarFilename = null;
+                                  pendingClearAvatar = true;
+                                });
+                              },
+                              child: const Text('Remove'),
                             ),
-                          ),
-                          value: enabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) {
-                            if (v &&
-                                !(state.activeAiProfile?.isReady ?? false)) {
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: () async {
+                            try {
+                              String? uploadedAvatarUrl;
+                              if (pendingAvatarBytes != null) {
+                                final uploaded = await state.api.uploadBytes(
+                                  bytes: pendingAvatarBytes!,
+                                  filename:
+                                      pendingAvatarFilename ?? 'avatar.jpg',
+                                  mimeType: pendingAvatarMime,
+                                );
+                                uploadedAvatarUrl = uploaded.mediaUrl;
+                              }
+                              await state.updateProfile(
+                                displayName: nameCtrl.text.trim(),
+                                avatarUrl: uploadedAvatarUrl,
+                                clearAvatar:
+                                    pendingClearAvatar &&
+                                    uploadedAvatarUrl == null,
+                              );
+                              if (enabled &&
+                                  !(state.activeAiProfile?.isReady ?? false)) {
+                                if (context.mounted) {
+                                  _toast(
+                                    context,
+                                    'Add an AI with key + model (and base URL if needed) first',
+                                    error: true,
+                                  );
+                                }
+                                return;
+                              }
+                              await state.setAiEnabled(
+                                enabled &&
+                                    (state.activeAiProfile?.isReady ?? false),
+                              );
+                              if (ctx.mounted) Navigator.pop(ctx);
+                            } catch (e) {
                               if (context.mounted) {
                                 _toast(
                                   context,
-                                  'Add an AI with key + model (and base URL if needed) first',
+                                  e is ApiException
+                                      ? e.message
+                                      : e.toString(),
                                   error: true,
                                 );
                               }
-                              return;
                             }
-                            setSheet(() => enabled = v);
                           },
+                          child: const Text('Save'),
                         ),
-                        const SizedBox(height: 16),
-                        Divider(color: PrivetTheme.line, height: 1),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Notifications',
-                          style: GoogleFonts.syne(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                          ),
+                      ),
+                    ],
+                  );
+                }
+
+                Widget aiPane() {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        decoration: BoxDecoration(
+                          color: PrivetTheme.panelElevated,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: PrivetTheme.line),
                         ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Message sound'),
-                          subtitle: Text(
-                            'Play a sound on new messages',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.soundEnabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) => state.setSoundEnabled(v),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Notification pop-ups'),
-                          subtitle: Text(
-                            'Show a toast when a message arrives',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.notificationsEnabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) => state.setNotificationsEnabled(v),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Low RAM & CPU mode'),
-                          subtitle: Text(
-                            'Turns off UI motion, uses static emoji, smaller '
-                            'images. On a GPU PC (e.g. RTX) this stays off '
-                            'unless you flip it — one check at startup.',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.lowResourceMode,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) {
-                            state.setLowResourceMode(v);
-                            setSheet(() {});
-                          },
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Smooth motion'),
-                          subtitle: Text(
-                            'High-refresh animations (75 Hz screens with a '
-                            'GPU). Auto-detected at startup; weak GPUs and '
-                            '60 Hz displays keep the lighter paths.',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.smoothMotionMode,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) {
-                            state.setSmoothMotionMode(v);
-                            setSheet(() {});
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        Divider(color: PrivetTheme.line, height: 1),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Composing',
-                          style: GoogleFonts.syne(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Autocomplete'),
-                          subtitle: Text(
-                            'Suggest emoticon shortcodes and AI commands '
-                            'while typing',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.autocompleteEnabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) {
-                            state.setAutocompleteEnabled(v);
-                            setSheet(() {});
-                          },
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Greeting bar'),
-                          subtitle: Text(
-                            'Joke, philosophy, and other drafts above the '
-                            'composer. Skip (✕) turns this off until you '
-                            'turn it back on here.',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.greetingButtonEnabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) {
-                            state.setGreetingButtonEnabled(v);
-                            setSheet(() {});
-                          },
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('English personal trainer'),
-                          subtitle: Text(
-                            'AI checks English messages when you press Enter '
-                            'and shows your mistakes. Stats and level review: '
-                            'greeting bar → English → Coach dashboard.',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.englishTrainerEnabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged:
-                              state.trainerAiAvailable ||
-                                  state.englishTrainerEnabled
-                              ? (v) {
-                                  state.setEnglishTrainerEnabled(v);
-                                  setSheet(() {});
-                                }
-                              : null,
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Autocorrect'),
-                          subtitle: Text(
-                            'Fix common typos and underline misspelled words',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: state.autocorrectEnabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) {
-                            state.setAutocorrectEnabled(v);
-                            setSheet(() {});
-                          },
-                        ),
-                        const SizedBox(height: 8),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Custom shortcodes'),
-                          subtitle: Text(
-                            'Map :) :D :( … to any emoji (10 slots)',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
-                            ),
-                          ),
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: PrivetTheme.mist,
-                          ),
-                          onTap: () async {
-                            await showModalBottomSheet<void>(
-                              context: context,
-                              isScrollControlled: true,
-                              backgroundColor: PrivetTheme.panel,
-                              shape: const RoundedRectangleBorder(
-                                borderRadius: BorderRadius.vertical(
-                                  top: Radius.circular(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  enabled &&
+                                          active != null &&
+                                          active.isReady
+                                      ? Icons.check_circle_outline_rounded
+                                      : Icons.key_off_rounded,
+                                  size: 18,
+                                  color: enabled &&
+                                          active != null &&
+                                          active.isReady
+                                      ? PrivetTheme.signal
+                                      : PrivetTheme.mist,
                                 ),
-                              ),
-                              builder: (ctx) {
-                                return Padding(
-                                  padding: EdgeInsets.fromLTRB(
-                                    16,
-                                    16,
-                                    16,
-                                    16 + MediaQuery.paddingOf(ctx).bottom,
-                                  ),
-                                  child: SingleChildScrollView(
-                                    child: CustomShortcodesEditor(
-                                      initial: state.customShortcodes,
-                                      onSave: (list) {
-                                        unawaited(
-                                          state.setCustomShortcodesList(list),
-                                        );
-                                      },
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    inUseLabel,
+                                    style: TextStyle(
+                                      color: enabled &&
+                                              active != null &&
+                                              active.isReady
+                                          ? PrivetTheme.paper
+                                          : PrivetTheme.mist,
+                                      height: 1.35,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                );
-                              },
-                            );
-                            setSheet(() {});
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        Divider(color: PrivetTheme.line, height: 1),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Appearance',
-                          style: GoogleFonts.syne(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Terminal cursor'),
-                          subtitle: Text(
-                            'Block caret like Ubuntu terminal / vim — '
-                            'character under the cursor turns black. '
-                            'Off uses a thin beam — same blink and colors',
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 12,
+                                ),
+                              ],
                             ),
-                          ),
-                          value: state.terminalCursorEnabled,
-                          activeThumbColor: PrivetTheme.onAccent,
-                          activeTrackColor: PrivetTheme.signal,
-                          onChanged: (v) {
-                            state.setTerminalCursorEnabled(v);
-                            setSheet(() {});
-                          },
+                            const SizedBox(height: 10),
+                            Text(
+                              'Add one or more AIs, then toggle which one is active.\n\n'
+                              '• Gemini: API key (AIza…) + model\n'
+                              '• OpenAI-compatible: API key + base URL + model '
+                              '(OpenAI, DeepSeek, Groq, OpenRouter, Ollama, …)\n\n'
+                              '• # question — shared grouped Q+A\n'
+                              '• #me question — only you\n\n'
+                              'Keys stay on this device.',
+                              style: TextStyle(
+                                color: PrivetTheme.mist,
+                                height: 1.4,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 12),
-                        _ThemeModeSelector(
-                          mode: state.themeMode,
-                          onChanged: (m) {
-                            state.setThemeMode(m);
-                            setSheet(() {});
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Accent color',
-                          style: TextStyle(
-                            color: PrivetTheme.mist,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        _AccentPicker(
-                          selectedId: state.accentId,
-                          onPick: (option) {
-                            state.setAccentOption(option);
-                            setSheet(() {});
-                          },
-                        ),
-                        const SizedBox(height: 20),
-                        ChatWallpaperPicker(
-                          selectedId: state.chatWallpaperId,
-                          customBytes: state.chatWallpaperCustomBytes,
-                          onSelect: (id) {
-                            unawaited(state.setChatWallpaper(id));
-                            setSheet(() {});
-                          },
-                          onUpload: () async {
-                            final picked = await pickImageNative();
-                            if (picked == null) return;
-                            var bytes = picked.bytes;
-                            if (bytes.isEmpty &&
-                                picked.path != null &&
-                                picked.path!.isNotEmpty) {
-                              final reread = await pickedBytesFromRaw(
-                                bytes: null,
-                                path: picked.path,
-                                filename: picked.filename,
-                                mimeType: picked.mimeType,
-                                fileSize: picked.fileSize,
-                              );
-                              bytes = reread?.bytes ?? bytes;
-                            }
-                            if (bytes.isEmpty) return;
-                            await state.setCustomChatWallpaper(bytes);
-                            if (ctx.mounted) setSheet(() {});
-                          },
-                        ),
-                        const SizedBox(height: 20),
-                        Text(
-                          'Message font size',
-                          style: TextStyle(
-                            color: PrivetTheme.mist,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                      ),
+                      const SizedBox(height: 8),
+                      if (state.aiProfiles.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Text(
+                            'No AIs yet — tap Add AI.',
+                            style: TextStyle(color: PrivetTheme.mist),
                           ),
                         ),
-                        const SizedBox(height: 6),
+                      for (final p in state.aiProfiles)
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
                             Expanded(
-                              child: Slider(
-                                value: chatFontSize,
-                                min: 11,
-                                max: 24,
-                                divisions: 26,
-                                label: chatFontSize.toStringAsFixed(1),
+                              child: RadioListTile<String>(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                value: p.id,
+                                groupValue: state.activeAiProfileId ??
+                                    state.aiProfiles.first.id,
                                 activeColor: PrivetTheme.signal,
-                                inactiveColor: PrivetTheme.line,
-                                onChanged: (v) {
-                                  setSheet(() => chatFontSize = v);
-                                  unawaited(state.setChatFontSize(v));
+                                title: Text(
+                                  p.displayName,
+                                  style: GoogleFonts.ibmPlexSans(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  [
+                                    p.maskedKey,
+                                    if (p.baseUrl.trim().isNotEmpty)
+                                      p.baseUrl.trim(),
+                                  ].join(' · '),
+                                  style: TextStyle(
+                                    color: PrivetTheme.mist,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                onChanged: (id) async {
+                                  if (id == null) return;
+                                  await state.setActiveAiProfile(id);
+                                  refresh(() {});
                                 },
                               ),
                             ),
-                            SizedBox(
-                              width: 40,
-                              child: Text(
-                                chatFontSize % 1 == 0
-                                    ? chatFontSize.toStringAsFixed(0)
-                                    : chatFontSize.toStringAsFixed(1),
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
+                            IconButton(
+                              tooltip: 'Edit',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () async {
+                                await _editAiProfileDialog(ctx, existing: p);
+                                refresh(() {});
+                              },
+                              icon: const Icon(Icons.edit_outlined, size: 20),
                             ),
                             IconButton(
-                              tooltip: 'Reset to default (15)',
+                              tooltip: 'Remove',
                               visualDensity: VisualDensity.compact,
-                              onPressed: () {
-                                setSheet(() => chatFontSize = 15);
-                                unawaited(state.setChatFontSize(15));
+                              onPressed: () async {
+                                await state.deleteAiProfile(p.id);
+                                refresh(() {
+                                  enabled = state.aiEnabled && state.aiActive;
+                                });
                               },
                               icon: const Icon(
-                                Icons.restart_alt_rounded,
+                                Icons.delete_outline_rounded,
                                 size: 20,
                               ),
                             ),
                           ],
                         ),
-                        Text(
-                          'Ctrl + scroll in a chat adjusts this too.',
-                          style: TextStyle(
-                            color: PrivetTheme.mist,
-                            fontSize: 11,
-                          ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () async {
+                            await _editAiProfileDialog(context);
+                            refresh(() {});
+                          },
+                          icon: const Icon(Icons.add_rounded),
+                          label: const Text('Add AI'),
                         ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton(
-                            onPressed: () async {
-                              try {
-                                String? uploadedAvatarUrl;
-                                if (pendingAvatarBytes != null) {
-                                  final uploaded = await state.api.uploadBytes(
-                                    bytes: pendingAvatarBytes!,
-                                    filename:
-                                        pendingAvatarFilename ?? 'avatar.jpg',
-                                    mimeType: pendingAvatarMime,
-                                  );
-                                  uploadedAvatarUrl = uploaded.mediaUrl;
-                                }
-                                await state.updateProfile(
-                                  displayName: nameCtrl.text.trim(),
-                                  avatarUrl: uploadedAvatarUrl,
-                                  clearAvatar:
-                                      pendingClearAvatar &&
-                                      uploadedAvatarUrl == null,
-                                );
-                                if (enabled &&
-                                    !(state.activeAiProfile?.isReady ??
-                                        false)) {
-                                  if (context.mounted) {
-                                    _toast(
-                                      context,
-                                      'Add an AI with key + model (and base URL if needed) first',
-                                      error: true,
-                                    );
-                                  }
-                                  return;
-                                }
-                                await state.setAiEnabled(
-                                  enabled &&
-                                      (state.activeAiProfile?.isReady ?? false),
-                                );
-                                if (ctx.mounted) Navigator.pop(ctx);
-                              } catch (e) {
-                                if (context.mounted) {
-                                  _toast(
-                                    context,
-                                    e is ApiException
-                                        ? e.message
-                                        : e.toString(),
-                                    error: true,
-                                  );
-                                }
-                              }
-                            },
-                            child: const Text('Save'),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: double.infinity,
-                          child: TextButton.icon(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              state.logout();
-                            },
-                            icon: const Icon(Icons.logout_rounded),
-                            label: const Text('Sign out'),
-                          ),
-                        ),
-                        if (DesktopTray.isSupported) ...[
-                          const SizedBox(height: 4),
-                          SizedBox(
-                            width: double.infinity,
-                            child: TextButton.icon(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                unawaited(DesktopTray.quit());
-                              },
-                              icon: const Icon(
-                                Icons.power_settings_new_rounded,
-                              ),
-                              label: const Text('Quit Privet'),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 4),
-                        Text(
-                          versionLabel.isEmpty
-                              ? 'Privet'
-                              : 'Privet $versionLabel',
-                          textAlign: TextAlign.center,
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Enable Privet AI'),
+                        subtitle: Text(
+                          state.aiProfiles.isEmpty
+                              ? 'Add an AI first'
+                              : 'Active: ${state.aiModelLabel.isEmpty ? '—' : state.aiModelLabel}',
                           style: TextStyle(
                             color: PrivetTheme.mist,
                             fontSize: 12,
                           ),
                         ),
-                        if (updateStatus.supportsInAppUpdate &&
-                            updateStatus.updateAvailable) ...[
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.icon(
-                              onPressed: updating
-                                  ? null
-                                  : () async {
-                                      final latest = updateStatus.latest;
-                                      final rel = latest?.windowsSetupUrl;
-                                      if (rel == null || rel.isEmpty) return;
-                                      final origin = state.api.baseUrl
-                                          .replaceAll(RegExp(r'/+$'), '');
-                                      final setupUrl = rel.startsWith('http')
-                                          ? rel
-                                          : '$origin${rel.startsWith('/') ? rel : '/$rel'}';
-                                      setSheet(() {
-                                        updating = true;
-                                        updateProgress = 0;
-                                      });
-                                      try {
-                                        await AppUpdate.applyWindowsUpdate(
-                                          setupUrl: setupUrl,
-                                          onProgress: (p) {
-                                            if (ctx.mounted) {
-                                              setSheet(
-                                                () => updateProgress = p,
-                                              );
-                                            }
-                                          },
-                                        );
-                                      } catch (e) {
-                                        if (ctx.mounted) {
-                                          setSheet(() => updating = false);
-                                          _toast(
-                                            context,
-                                            e.toString(),
-                                            error: true,
-                                          );
-                                        }
-                                      }
+                        value: enabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          if (v &&
+                              !(state.activeAiProfile?.isReady ?? false)) {
+                            if (context.mounted) {
+                              _toast(
+                                context,
+                                'Add an AI with key + model (and base URL if needed) first',
+                                error: true,
+                              );
+                            }
+                            return;
+                          }
+                          refresh(() => enabled = v);
+                        },
+                      ),
+                    ],
+                  );
+                }
+
+                Widget notificationsPane() {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Message sound'),
+                        subtitle: Text(
+                          'Play a sound on new messages',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.soundEnabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          state.setSoundEnabled(v);
+                          refresh(() {});
+                        },
+                      ),
+                      MessageToneSettingsRow(
+                        selectedId: state.messageSoundId,
+                        enabled: state.soundEnabled,
+                        onSelect: (id) async {
+                          await state.setMessageSoundId(id);
+                          refresh(() {});
+                        },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Notification pop-ups'),
+                        subtitle: Text(
+                          'Show a toast when a message arrives',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.notificationsEnabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) => state.setNotificationsEnabled(v),
+                      ),
+                    ],
+                  );
+                }
+
+                Widget composingPane() {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Autocomplete'),
+                        subtitle: Text(
+                          'Suggest emoticon shortcodes and AI commands '
+                          'while typing',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.autocompleteEnabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          state.setAutocompleteEnabled(v);
+                          refresh(() {});
+                        },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Greeting bar'),
+                        subtitle: Text(
+                          'Joke, philosophy, and other drafts above the '
+                          'composer. Skip (✕) turns this off until you '
+                          'turn it back on here.',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.greetingButtonEnabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          state.setGreetingButtonEnabled(v);
+                          refresh(() {});
+                        },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('English personal trainer'),
+                        subtitle: Text(
+                          'AI checks English messages when you press Enter '
+                          'and shows your mistakes. Stats and level review: '
+                          'greeting bar → English → Coach dashboard.',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.englishTrainerEnabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: state.trainerAiAvailable ||
+                                state.englishTrainerEnabled
+                            ? (v) {
+                                state.setEnglishTrainerEnabled(v);
+                                refresh(() {});
+                              }
+                            : null,
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Autocorrect'),
+                        subtitle: Text(
+                          'Fix common typos and underline misspelled words',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.autocorrectEnabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          state.setAutocorrectEnabled(v);
+                          refresh(() {});
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Custom shortcodes'),
+                        subtitle: Text(
+                          'Map :) :D :( … to any emoji (10 slots)',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          color: PrivetTheme.mist,
+                        ),
+                        onTap: () async {
+                          await showPrivetSheet<void>(
+                            context: context,
+                            isScrollControlled: true,
+                            backgroundColor: PrivetTheme.panel,
+                            showDragHandle: true,
+                            builder: (sheetCtx) {
+                              return Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  16,
+                                  16,
+                                  16,
+                                  16 + MediaQuery.paddingOf(sheetCtx).bottom,
+                                ),
+                                child: SingleChildScrollView(
+                                  child: CustomShortcodesEditor(
+                                    initial: state.customShortcodes,
+                                    onSave: (list) {
+                                      unawaited(
+                                        state.setCustomShortcodesList(list),
+                                      );
                                     },
-                              icon: updating
-                                  ? SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        value:
-                                            updateProgress > 0 &&
-                                                updateProgress < 1
-                                            ? updateProgress
-                                            : null,
-                                        color: PrivetTheme.onAccent,
-                                      ),
-                                    )
-                                  : const Icon(Icons.system_update_alt_rounded),
-                              label: Text(
-                                updating
-                                    ? (updateProgress > 0 && updateProgress < 1
-                                          ? 'Downloading ${(updateProgress * 100).round()}%'
-                                          : 'Installing…')
-                                    : 'Update available',
+                                  ),
+                                ),
+                              );
+                            },
+                          );
+                          refresh(() {});
+                        },
+                      ),
+                    ],
+                  );
+                }
+
+                Widget appearancePane() {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Terminal cursor'),
+                        subtitle: Text(
+                          'Block caret like Ubuntu terminal / vim — '
+                          'character under the cursor turns black. '
+                          'Off uses a thin beam — same blink and colors',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.terminalCursorEnabled,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          state.setTerminalCursorEnabled(v);
+                          refresh(() {});
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      _ThemeModeSelector(
+                        mode: state.themeMode,
+                        onChanged: (m) {
+                          state.setThemeMode(m);
+                          refresh(() {});
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Message animation',
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'How new bubbles appear when you send or receive',
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _MessageEntranceStylePicker(
+                        style: state.messageEntranceStyle,
+                        onChanged: (s) {
+                          unawaited(state.setMessageEntranceStyle(s));
+                          refresh(() {});
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Accent color',
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _AccentPicker(
+                        selectedId: state.accentId,
+                        onPick: (option) {
+                          state.setAccentOption(option);
+                          refresh(() {});
+                        },
+                      ),
+                      const SizedBox(height: 20),
+                      ChatWallpaperPicker(
+                        selectedId: state.chatWallpaperId,
+                        customBytes: state.chatWallpaperCustomBytes,
+                        onSelect: (id) {
+                          unawaited(state.setChatWallpaper(id));
+                          refresh(() {});
+                        },
+                        onUpload: () async {
+                          final picked = await pickImageNative();
+                          if (picked == null) return;
+                          var bytes = picked.bytes;
+                          if (bytes.isEmpty &&
+                              picked.path != null &&
+                              picked.path!.isNotEmpty) {
+                            final reread = await pickedBytesFromRaw(
+                              bytes: null,
+                              path: picked.path,
+                              filename: picked.filename,
+                              mimeType: picked.mimeType,
+                              fileSize: picked.fileSize,
+                            );
+                            bytes = reread?.bytes ?? bytes;
+                          }
+                          if (bytes.isEmpty) return;
+                          await state.setCustomChatWallpaper(bytes);
+                          if (ctx.mounted) refresh(() {});
+                        },
+                      ),
+                      const SizedBox(height: 20),
+                      Text(
+                        'Message font size',
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Slider(
+                              value: chatFontSize,
+                              min: 11,
+                              max: 24,
+                              divisions: 26,
+                              label: chatFontSize.toStringAsFixed(1),
+                              activeColor: PrivetTheme.signal,
+                              inactiveColor: PrivetTheme.line,
+                              onChanged: (v) {
+                                refresh(() => chatFontSize = v);
+                                unawaited(state.setChatFontSize(v));
+                              },
+                            ),
+                          ),
+                          SizedBox(
+                            width: 40,
+                            child: Text(
+                              chatFontSize % 1 == 0
+                                  ? chatFontSize.toStringAsFixed(0)
+                                  : chatFontSize.toStringAsFixed(1),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                           ),
-                          Text(
-                            'Downloads and installs v${updateStatus.latest?.version ?? ''} automatically, then restarts.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: PrivetTheme.mist,
-                              fontSize: 11,
+                          IconButton(
+                            tooltip: 'Reset to default (15)',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              refresh(() => chatFontSize = 15);
+                              unawaited(state.setChatFontSize(15));
+                            },
+                            icon: const Icon(
+                              Icons.restart_alt_rounded,
+                              size: 20,
                             ),
                           ),
                         ],
+                      ),
+                      Text(
+                        'Ctrl + scroll in a chat adjusts this too.',
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                Widget systemPane() {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Low RAM & CPU mode'),
+                        subtitle: Text(
+                          'Turns off UI motion, uses static emoji, smaller '
+                          'images. On a GPU PC (e.g. RTX) this stays off '
+                          'unless you flip it — one check at startup.',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.lowResourceMode,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          state.setLowResourceMode(v);
+                          refresh(() {});
+                        },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Smooth motion'),
+                        subtitle: Text(
+                          'High-refresh animations (75 Hz screens with a '
+                          'GPU). Auto-detected at startup; weak GPUs and '
+                          '60 Hz displays keep the lighter paths.',
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 12,
+                          ),
+                        ),
+                        value: state.smoothMotionMode,
+                        activeThumbColor: PrivetTheme.onAccent,
+                        activeTrackColor: PrivetTheme.signal,
+                        onChanged: (v) {
+                          state.setSmoothMotionMode(v);
+                          refresh(() {});
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            state.logout();
+                          },
+                          icon: const Icon(Icons.logout_rounded),
+                          label: const Text('Sign out'),
+                        ),
+                      ),
+                      if (DesktopTray.isSupported) ...[
+                        const SizedBox(height: 4),
+                        SizedBox(
+                          width: double.infinity,
+                          child: TextButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              unawaited(DesktopTray.quit());
+                            },
+                            icon: const Icon(
+                              Icons.power_settings_new_rounded,
+                            ),
+                            label: const Text('Quit Privet'),
+                          ),
+                        ),
                       ],
-                    ),
-                  ),
+                      const SizedBox(height: 8),
+                      Text(
+                        versionLabel.isEmpty
+                            ? 'Privet'
+                            : 'Privet $versionLabel',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 12,
+                        ),
+                      ),
+                      if (updateStatus.supportsInAppUpdate &&
+                          updateStatus.updateAvailable) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: updating
+                                ? null
+                                : () async {
+                                    final latest = updateStatus.latest;
+                                    final rel = latest?.windowsSetupUrl;
+                                    if (rel == null || rel.isEmpty) return;
+                                    final origin = state.api.baseUrl
+                                        .replaceAll(RegExp(r'/+$'), '');
+                                    final setupUrl = rel.startsWith('http')
+                                        ? rel
+                                        : '$origin${rel.startsWith('/') ? rel : '/$rel'}';
+                                    refresh(() {
+                                      updating = true;
+                                      updateProgress = 0;
+                                    });
+                                    try {
+                                      await AppUpdate.applyWindowsUpdate(
+                                        setupUrl: setupUrl,
+                                        onProgress: (p) {
+                                          if (ctx.mounted) {
+                                            refresh(
+                                              () => updateProgress = p,
+                                            );
+                                          }
+                                        },
+                                      );
+                                    } catch (e) {
+                                      if (ctx.mounted) {
+                                        refresh(() => updating = false);
+                                        _toast(
+                                          context,
+                                          e.toString(),
+                                          error: true,
+                                        );
+                                      }
+                                    }
+                                  },
+                            icon: updating
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      value: updateProgress > 0 &&
+                                              updateProgress < 1
+                                          ? updateProgress
+                                          : null,
+                                      color: PrivetTheme.onAccent,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.system_update_alt_rounded,
+                                  ),
+                            label: Text(
+                              updating
+                                  ? (updateProgress > 0 &&
+                                          updateProgress < 1
+                                      ? 'Downloading ${(updateProgress * 100).round()}%'
+                                      : 'Installing…')
+                                  : 'Update available',
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Downloads and installs v${updateStatus.latest?.version ?? ''} automatically, then restarts.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                }
+
+                Widget paneFor(SettingsCategory c) {
+                  return switch (c) {
+                    SettingsCategory.profile => profilePane(),
+                    SettingsCategory.ai => aiPane(),
+                    SettingsCategory.notifications => notificationsPane(),
+                    SettingsCategory.composing => composingPane(),
+                    SettingsCategory.appearance => appearancePane(),
+                    SettingsCategory.system => systemPane(),
+                  };
+                }
+
+                return SettingsShell(
+                  masterDetail: masterDetail,
+                  category: category,
+                  onSelectCategory: (c) => refresh(() => category = c),
+                  pane: paneFor(category),
+                  onOpenCategory: masterDetail
+                      ? null
+                      : (c) {
+                          showSettingsCategorySheet(
+                            context: ctx,
+                            category: c,
+                            builder: (_) => ValueListenableBuilder<int>(
+                              valueListenable: settingsRefresh,
+                              builder: (_, __, ___) => paneFor(c),
+                            ),
+                          );
+                        },
                 );
               },
             );
@@ -2762,6 +2807,7 @@ class InboxPane extends StatelessWidget {
       },
     );
     nameCtrl.dispose();
+    settingsRefresh.dispose();
   }
 
   Future<void> _editAiProfileDialog(
@@ -3255,6 +3301,15 @@ class _ConversationPaneState extends State<ConversationPane>
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
   final _messageKeys = <String, GlobalKey>{};
+
+  /// message.id → stable entrance id (ack rows point at the optimistic
+  /// clientId so [MessageEntrance] does not restart mid-flight).
+  final _entranceCanon = <String, String>{};
+  String? _entranceChatId;
+
+  /// Last frame's message ids — detect optimistic→ack swaps.
+  Set<String> _prevEntranceIds = {};
+
   final _composerHasContent = ValueNotifier<bool>(false);
   final _draftDebounce = Debouncer(const Duration(milliseconds: 400));
   OverlayEntry? _composerCtxMenu;
@@ -5074,6 +5129,10 @@ class _ConversationPaneState extends State<ConversationPane>
       _focusedReplyId = null;
       _searchController.clear();
       _messageKeys.clear();
+      _entranceCanon.clear();
+      _entranceChatId = null;
+      _prevEntranceIds = {};
+      MessageEntrance.resetPlayed();
       _lastGreetingStyle = null;
       _lastGreetingPhilosopher = null;
       _lastGreetingJokeCategory = null;
@@ -5083,6 +5142,47 @@ class _ConversationPaneState extends State<ConversationPane>
       _greetingGen++;
     }
   }
+
+  String _entranceIdFor(String messageId) =>
+      _entranceCanon[messageId] ?? messageId;
+
+  /// Keep entrance identity stable across optimistic→ack id swaps.
+  void _syncMessageEntrance(String? chatId, List<ChatMessage> messages) {
+    final currentIds = <String>{for (final m in messages) m.id};
+    if (chatId != _entranceChatId) {
+      _entranceChatId = chatId;
+      _entranceCanon.clear();
+      MessageEntrance.resetPlayed();
+      // Everything already on screen is "played" so opening a chat does not
+      // replay the transcript (age gate also skips old rows).
+      MessageEntrance.markPlayed(currentIds);
+      _prevEntranceIds = currentIds;
+      return;
+    }
+
+    final removed = _prevEntranceIds.difference(currentIds);
+    final added = currentIds.difference(_prevEntranceIds);
+    if (removed.length == 1 && added.length == 1) {
+      // Optimistic clientId → server id: keep one entrance identity.
+      final oldId = removed.single;
+      final newId = added.single;
+      final canon = _entranceIdFor(oldId);
+      _entranceCanon[newId] = canon;
+      // Lookups by either id must hit the same GlobalKey / row.
+      final key = _messageKeys[canon] ?? _messageKeys.remove(oldId);
+      if (key != null) {
+        _messageKeys[canon] = key;
+        _messageKeys[newId] = key;
+      }
+    } else if (removed.isEmpty && added.length > 1) {
+      // History / pagination catch-up — never flourish a batch insert.
+      MessageEntrance.markPlayed(added.map(_entranceIdFor));
+    }
+    _prevEntranceIds = currentIds;
+  }
+
+  GlobalKey? _keyForMessage(String messageId) =>
+      _messageKeys[_entranceIdFor(messageId)] ?? _messageKeys[messageId];
 
   /// The user tapped the already-active chat in the sidebar — close any open
   /// pane overlays (tasks / payments / reminders / shared media) and show the chat.
@@ -5283,7 +5383,7 @@ class _ConversationPaneState extends State<ConversationPane>
       final dataIndex = messages.indexWhere((m) => m.id == messageId);
       if (dataIndex < 0) return;
 
-      final keyCtx = _messageKeys[messageId]?.currentContext;
+      final keyCtx = _keyForMessage(messageId)?.currentContext;
       if (keyCtx != null && keyCtx.mounted) {
         await _revealMessageContext(messageId);
         return;
@@ -5353,7 +5453,7 @@ class _ConversationPaneState extends State<ConversationPane>
     for (var pass = 0; pass < 2; pass++) {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || !_scroll.hasClients) return;
-      final ctx = _messageKeys[messageId]?.currentContext;
+      final ctx = _keyForMessage(messageId)?.currentContext;
       if (ctx == null || !ctx.mounted) return;
       final renderObject = ctx.findRenderObject();
       if (renderObject == null) return;
@@ -5435,6 +5535,7 @@ class _ConversationPaneState extends State<ConversationPane>
     _syncFolderConversation();
     final chat = _chat;
     final messages = state.messagesByChat[state.activeConversationId] ?? [];
+    _syncMessageEntrance(state.activeConversationId, messages);
     final mediaBase = state.api.baseUrl;
     final taskMessageIds = <String>{
       for (final t in state.tasksFor(state.activeConversationId))
@@ -5807,10 +5908,15 @@ class _ConversationPaneState extends State<ConversationPane>
                           final actualIndex = messages.length - 1 - i;
                           final m = messages[actualIndex];
                           final mine = m.sender.id == state.user?.id;
+                          // Row identity must stay on the entrance/canon id so an
+                          // optimistic→ack id swap does not remount the bubble
+                          // (that remount was the send jerk).
+                          final entranceId = _entranceIdFor(m.id);
                           final key = _messageKeys.putIfAbsent(
-                            m.id,
+                            entranceId,
                             GlobalKey.new,
                           );
+                          _messageKeys[m.id] = key;
                           final searchHit = _currentSearchHit;
                           final highlighted =
                               (searchHit != null && searchHit.messageId == m.id) ||
@@ -5925,20 +6031,30 @@ class _ConversationPaneState extends State<ConversationPane>
                                 : null,
                             onReplyTap: (reply) => _focusReply(reply.id),
                           );
+                          final entrance = MessageEntrance(
+                            id: entranceId,
+                            mine: mine,
+                            createdAt: m.createdAt,
+                            style: state.messageEntranceStyle,
+                            child: bubble,
+                          );
                           return KeyedSubtree(
-                            key: key,
-                            child: RepaintBoundary(
-                              child: showDaySeparator
-                                  ? Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        _DaySeparator(
-                                          label: _dayLabel(m.createdAt),
-                                        ),
-                                        bubble,
-                                      ],
-                                    )
-                                  : bubble,
+                            key: ValueKey('row-$entranceId'),
+                            child: KeyedSubtree(
+                              key: key,
+                              child: RepaintBoundary(
+                                child: showDaySeparator
+                                    ? Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _DaySeparator(
+                                            label: _dayLabel(m.createdAt),
+                                          ),
+                                          entrance,
+                                        ],
+                                      )
+                                    : entrance,
+                              ),
                             ),
                           );
                         },
@@ -9145,6 +9261,77 @@ class _ComposerMenuItemState extends State<_ComposerMenuItem> {
 }
 
 /// Segmented System / Light / Dark selector for the Appearance settings.
+class _MessageEntranceStylePicker extends StatelessWidget {
+  const _MessageEntranceStylePicker({
+    required this.style,
+    required this.onChanged,
+  });
+
+  final MessageEntranceStyle style;
+  final ValueChanged<MessageEntranceStyle> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final option in MessageEntranceStyle.values)
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => onChanged(option),
+              child: AnimatedContainer(
+                duration: privetAnim(const Duration(milliseconds: 160)),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: style == option
+                      ? PrivetTheme.signal
+                      : PrivetTheme.panelElevated,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: style == option
+                        ? PrivetTheme.signal
+                        : PrivetTheme.line,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      option.label,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: style == option
+                            ? PrivetTheme.onAccent
+                            : PrivetTheme.paper,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      option.blurb,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: style == option
+                            ? PrivetTheme.onAccent.withValues(alpha: 0.85)
+                            : PrivetTheme.mist,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _ThemeModeSelector extends StatelessWidget {
   const _ThemeModeSelector({required this.mode, required this.onChanged});
 
