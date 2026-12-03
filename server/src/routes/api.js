@@ -90,6 +90,7 @@ import { noteConversationMessage, shouldAcceptMarkRead } from '../readGate.js';
 import { pushToUser } from '../push/fcm.js';
 import { runPrivetAi } from '../ai/chat.js';
 import { serverAiStatus } from '../ai/llm.js';
+import { transcribeAudio } from '../ai/transcribe.js';
 
 function broadcastReminders(conversationId) {
   broadcastToUsers(memberIds(conversationId), {
@@ -359,6 +360,59 @@ export async function registerRoutes(app) {
     const user = await requireUser(request, reply);
     if (!user) return;
     return serverAiStatus();
+  });
+
+  // Speech-to-text for composer voice drafts (Gemini multimodal audio).
+  app.post('/ai/transcribe', async (request, reply) => {
+    const user = await requireUser(request, reply);
+    if (!user) return;
+
+    let file;
+    try {
+      file = await request.file();
+    } catch (err) {
+      if (err.code === 'FST_REQ_FILE_TOO_LARGE') {
+        return reply.code(413).send({ error: 'Audio too large to transcribe' });
+      }
+      throw err;
+    }
+    if (!file) return reply.code(400).send({ error: 'audio file required' });
+
+    let bytes;
+    try {
+      bytes = await file.toBuffer();
+    } catch (err) {
+      if (err.code === 'FST_REQ_FILE_TOO_LARGE') {
+        return reply.code(413).send({ error: 'Audio too large to transcribe' });
+      }
+      throw err;
+    }
+
+    // User Gemini key/model ride on headers so multipart field order never matters.
+    const apiKey = String(request.headers['x-privet-ai-key'] || '').trim();
+    const model = String(request.headers['x-privet-ai-model'] || '').trim();
+
+    try {
+      const result = await transcribeAudio({
+        bytes,
+        mimeType: file.mimetype || 'audio/wav',
+        apiKey: apiKey || null,
+        model: model || null,
+      });
+      return { text: result.text, provider: result.provider, model: result.model };
+    } catch (err) {
+      const message = err.message || 'Transcription failed';
+      const code =
+        err.status === 413
+          ? 413
+          : err.status === 400
+            ? 400
+            : message.includes('Gemini') || message.includes('not configured')
+              ? 503
+              : 502;
+      request.log.warn({ err }, 'ai transcribe failed');
+      return reply.code(code).send({ error: message });
+    }
   });
 
   // IQAir nearest-city AQI (server holds the Community API key).

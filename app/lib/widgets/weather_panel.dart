@@ -275,7 +275,7 @@ class _WeatherPanelState extends State<WeatherPanel> {
                         ? Column(
                             children: [
                               _WeatherPanelChrome(
-                                title: forecast?.place.label ?? 'Weather',
+                                title: 'Weather',
                                 onOpenSettings: () =>
                                     setState(() => _settingsOpen = true),
                                 onClose: _closeAction,
@@ -355,7 +355,6 @@ class _WeatherPanelState extends State<WeatherPanel> {
     final hero = _WeatherSkyHero(
       daylight: daylight,
       summary: _WeatherHeroSummary(
-        placeLabel: forecast.place.label,
         unit: unit,
         isToday: isToday,
         forecast: forecast,
@@ -519,7 +518,6 @@ class _WeatherPanelState extends State<WeatherPanel> {
                 children: [
                   _DesktopHero(
                     daylight: daylight,
-                    placeLabel: forecast.place.label,
                     unit: unit,
                     isToday: isToday,
                     forecast: forecast,
@@ -752,17 +750,16 @@ class _WeatherPanelChrome extends StatelessWidget {
   }
 }
 
-/// Place + conditions on one chrome-height line (does not grow the header).
+/// Conditions on one chrome-height line (does not grow the header).
+/// City/country are omitted — location is only in Settings.
 class _WeatherHeroSummary extends StatelessWidget {
   const _WeatherHeroSummary({
-    required this.placeLabel,
     required this.unit,
     required this.isToday,
     required this.forecast,
     this.day,
   });
 
-  final String placeLabel;
   final WeatherUnit unit;
   final bool isToday;
   final WeatherForecast forecast;
@@ -770,12 +767,6 @@ class _WeatherHeroSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final placeStyle = TextStyle(
-      color: PrivetTheme.paper,
-      fontSize: 18,
-      fontWeight: FontWeight.w800,
-      height: 1.1,
-    );
     final metaStyle = TextStyle(
       color: PrivetTheme.mist,
       fontSize: 13,
@@ -791,15 +782,6 @@ class _WeatherHeroSummary extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Flexible(
-              child: Text(
-                placeLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: placeStyle,
-              ),
-            ),
-            const SizedBox(width: 10),
             Icon(cond.icon, size: 20, color: PrivetTheme.signal),
             const SizedBox(width: 5),
             Text(
@@ -829,15 +811,7 @@ class _WeatherHeroSummary extends StatelessWidget {
 
     final selected = day;
     if (selected == null) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: Text(
-          placeLabel,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: placeStyle,
-        ),
-      );
+      return const SizedBox(height: 28);
     }
     // High/Low sit outside Flexible so they never get clipped by ellipsis.
     return Padding(
@@ -845,20 +819,9 @@ class _WeatherHeroSummary extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Flexible(
-            flex: 2,
-            child: Text(
-              placeLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: placeStyle,
-            ),
-          ),
-          const SizedBox(width: 8),
           Icon(selected.condition.icon, size: 18, color: PrivetTheme.signal),
           const SizedBox(width: 5),
           Flexible(
-            flex: 3,
             child: Text(
               '${DateFormat.MMMd().format(selected.date)}'
               '  ·  ${selected.condition.label}',
@@ -2253,10 +2216,10 @@ class _HourlyStripState extends State<_HourlyStrip> {
 }
 
 /// Desktop home hero: full-bleed day-arc on top, temp summary under it.
+/// City/country are omitted — location is only in Settings.
 class _DesktopHero extends StatelessWidget {
   const _DesktopHero({
     required this.daylight,
-    required this.placeLabel,
     required this.unit,
     required this.isToday,
     required this.forecast,
@@ -2266,7 +2229,6 @@ class _DesktopHero extends StatelessWidget {
   });
 
   final bool daylight;
-  final String placeLabel;
   final WeatherUnit unit;
   final bool isToday;
   final WeatherForecast forecast;
@@ -2307,32 +2269,18 @@ class _DesktopHero extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 8, 0),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Text(
-                    placeLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: PrivetTheme.paper,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: IconButton(
+                  tooltip: 'Settings',
+                  onPressed: onOpenSettings,
+                  icon: const Icon(Icons.settings_outlined),
                 ),
-                MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: IconButton(
-                    tooltip: 'Settings',
-                    onPressed: onOpenSettings,
-                    icon: const Icon(Icons.settings_outlined),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           // Stick figure / day scene — always top band, always full width.

@@ -983,6 +983,48 @@ class ApiClient {
     return _decode(res);
   }
 
+  /// Speech-to-text for a voice draft. Uses server Gemini (or the caller's key).
+  Future<String> transcribeAudio({
+    required List<int> bytes,
+    required String filename,
+    required String mimeType,
+    String? apiKey,
+    String? model,
+  }) async {
+    final req = http.MultipartRequest('POST', _u('/ai/transcribe'));
+    if (token != null) {
+      req.headers['Authorization'] = 'Bearer $token';
+    }
+    final key = apiKey?.trim() ?? '';
+    if (key.isNotEmpty) {
+      req.headers['x-privet-ai-key'] = key;
+    }
+    final modelId = model?.trim() ?? '';
+    if (modelId.isNotEmpty) {
+      req.headers['x-privet-ai-model'] = modelId;
+    }
+    MediaType contentType;
+    try {
+      contentType = MediaType.parse(
+        mimeType.isEmpty ? 'audio/wav' : mimeType,
+      );
+    } catch (_) {
+      contentType = MediaType('audio', 'wav');
+    }
+    req.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: filename.isEmpty ? 'voice.wav' : filename,
+        contentType: contentType,
+      ),
+    );
+    final streamed = await req.send();
+    final res = await http.Response.fromStream(streamed);
+    final data = _decode(res);
+    return (data['text'] as String?)?.trim() ?? '';
+  }
+
   /// IQAir nearest-city AQI via server proxy (key stays on the server).
   Future<WeatherAirQuality?> airQuality({
     required double lat,

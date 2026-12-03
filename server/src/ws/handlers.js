@@ -79,7 +79,9 @@ function notifyMessage(message, { excludeUserId } = {}) {
           : message.kind === 'video'
             ? '🎬 Video'
             : message.kind === 'voice'
-              ? '🎤 Voice message'
+              ? (String(message.body || '').trim()
+                  ? String(message.body).trim().slice(0, 140)
+                  : '🎤 Voice message')
               : message.kind === 'audio'
                 ? '🎵 Audio'
                 : message.kind === 'album'

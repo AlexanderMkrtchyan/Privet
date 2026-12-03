@@ -243,7 +243,7 @@ function previewBody(kind, body, attachmentCount = 0) {
     case 'audio':
       return body || '🎵 Audio';
     case 'voice':
-      return '🎤 Voice message';
+      return body || '🎤 Voice message';
     case 'file':
       return body || '📎 File';
     case 'album':

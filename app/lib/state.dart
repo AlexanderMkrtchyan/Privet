@@ -27,6 +27,7 @@ import 'util/chat_wallpaper_store.dart';
 import 'util/gpu_capability.dart';
 import 'util/greeting_style.dart';
 import 'util/greeting_pools.dart';
+import 'util/local_stt.dart';
 import 'util/low_resource.dart';
 import 'util/mobile_push.dart';
 import 'util/mobile_push_io.dart'
@@ -2650,6 +2651,7 @@ class PrivetState extends ChangeNotifier {
 
   /// From GET /ai/status — server env defaults (never includes secret values).
   bool serverAiConfigured = false;
+  bool serverGeminiConfigured = false;
   String? serverAiProvider;
   String? serverDeepseekModel;
   String? serverGeminiModel;
@@ -4191,6 +4193,7 @@ class PrivetState extends ChangeNotifier {
     try {
       final data = await _api.aiStatus();
       serverAiConfigured = data['configured'] == true;
+      serverGeminiConfigured = data['gemini'] == true;
       final p = data['activeProvider']?.toString();
       serverAiProvider = (p == null || p.isEmpty) ? null : p;
       final dm = data['deepseekModel']?.toString();
@@ -4200,6 +4203,47 @@ class PrivetState extends ChangeNotifier {
       notifyListeners();
     } catch (_) {
       // Keep last known status.
+    }
+  }
+
+  /// Speech-to-text for a staged voice draft.
+  /// Linux: local Whisper tiny first (no quota), then Gemini fallback.
+  Future<String> transcribeVoice({
+    required List<int> bytes,
+    required String filename,
+    required String mimeType,
+  }) async {
+    final local = await transcribeLocally(
+      bytes: bytes,
+      filename: filename,
+      mimeType: mimeType,
+    );
+    if (local != null) {
+      // Empty string = silence; still counts as a successful local pass.
+      return local;
+    }
+
+    final userKey = aiApiKey;
+    final useUserGemini = userKey.startsWith('AIza');
+    if (!useUserGemini && !serverGeminiConfigured) {
+      throw StateError(
+        'Speech-to-text needs local Whisper or Gemini — install Whisper via build-linux, or paste a Gemini key in Profile',
+      );
+    }
+    try {
+      // Omit model when using the server key so STT can pick gemini-2.5-flash
+      // (flash-lite is too unreliable on short desktop WAV clips).
+      return await _api.transcribeAudio(
+        bytes: bytes,
+        filename: filename,
+        mimeType: mimeType,
+        apiKey: useUserGemini ? userKey : null,
+        model: useUserGemini
+            ? (aiModel.trim().isEmpty ? 'gemini-2.5-flash' : aiModel.trim())
+            : null,
+      );
+    } on ApiException catch (e) {
+      throw StateError(e.message);
     }
   }
 
@@ -6424,10 +6468,12 @@ Examples:
     );
     final placeholderKind = files.length > 1
         ? 'album'
-        : mediaKindFromMime(
-            files.first.mimeType,
-            filename: files.first.filename,
-          );
+        : (asVoice
+            ? 'voice'
+            : mediaKindFromMime(
+                files.first.mimeType,
+                filename: files.first.filename,
+              ));
     final placeholder = ChatMessage(
       id: clientId,
       conversationId: chatId,
@@ -6437,7 +6483,9 @@ Examples:
         for (final f in files)
           MediaAttachment(
             mediaUrl: '',
-            kind: mediaKindFromMime(f.mimeType, filename: f.filename),
+            kind: asVoice && files.length == 1
+                ? 'voice'
+                : mediaKindFromMime(f.mimeType, filename: f.filename),
             mimeType: f.mimeType,
             fileName: f.filename,
             fileSize: f.fileSize > 0 ? f.fileSize : f.bytes.length,
@@ -7651,6 +7699,10 @@ Examples:
       case 'video':
         return '🎬 Video';
       case 'voice':
+        if (message.body.trim().isNotEmpty) {
+          final body = message.body.trim();
+          return body.length > 140 ? body.substring(0, 140) : body;
+        }
         return '🎤 Voice message';
       case 'audio':
         return '🎵 Audio';

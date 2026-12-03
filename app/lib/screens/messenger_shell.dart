@@ -3333,6 +3333,8 @@ class _ConversationPaneState extends State<ConversationPane>
   /// key-repeat pastes.
   bool _composerPasteSuppressed = false;
   VoiceDraft? _draftVoice;
+  /// Bumped on each new recording / discard so late STT results are ignored.
+  int _voiceTranscriptGen = 0;
   Timer? _recordingTimer;
   Duration _recordingElapsed = Duration.zero;
   StreamSubscription<Amplitude>? _amplitudeSub;
@@ -3483,6 +3485,17 @@ class _ConversationPaneState extends State<ConversationPane>
     if (event is! KeyDownEvent) return false;
 
     final keys = HardwareKeyboard.instance;
+    // Voice draft: Ctrl/Cmd+Enter → transcript only (same as the text chip).
+    // Hardware handler so it still fires if focus quirks eat the FocusNode path.
+    if (_draftVoice != null &&
+        (keys.isControlPressed || keys.isMetaPressed) &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      if (ModalRoute.of(context)?.isCurrent != true) return false;
+      unawaited(_sendVoiceDraft(VoiceSendMode.textOnly));
+      return true;
+    }
+
     // Ctrl/Cmd+F — open the in-chat search and put the caret straight into the
     // field so the user can type the query immediately.
     if ((keys.isControlPressed || keys.isMetaPressed) &&
@@ -5045,6 +5058,12 @@ class _ConversationPaneState extends State<ConversationPane>
       unawaited(_commitEditMessage());
       return KeyEventResult.handled;
     }
+    // Voice draft: Ctrl/Cmd+Enter sends transcript only; plain Enter = both.
+    if (_draftVoice != null &&
+        (keys.isControlPressed || keys.isMetaPressed)) {
+      unawaited(_sendVoiceDraft(VoiceSendMode.textOnly));
+      return KeyEventResult.handled;
+    }
     _send();
     return KeyEventResult.handled;
   }
@@ -6393,25 +6412,7 @@ class _ConversationPaneState extends State<ConversationPane>
                                   );
                                 }
                                 if (hasContent) {
-                                  return Material(
-                                    color: PrivetTheme.signal,
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: InkWell(
-                                      onTap: _send,
-                                      mouseCursor: SystemMouseCursors.click,
-                                      borderRadius: BorderRadius.circular(14),
-                                      child: SizedBox(
-                                        width: 48,
-                                        height: 48,
-                                        child: Icon(
-                                          _editingMessage != null
-                                              ? Icons.check_rounded
-                                              : Icons.arrow_upward_rounded,
-                                          color: PrivetTheme.onAccent,
-                                        ),
-                                      ),
-                                    ),
-                                  );
+                                  return _composerPrimarySendColumn();
                                 }
                                 return IconButton(
                                   tooltip: _voiceMicEnabled
@@ -6491,48 +6492,28 @@ class _ConversationPaneState extends State<ConversationPane>
                             ),
                             if (_pronunciationButton() != null)
                               _pronunciationButton()!,
-                            IconButton(
-                              tooltip: _recording
-                                  ? 'Stop recording'
-                                  : (_voiceMicEnabled
-                                        ? 'Voice message'
-                                        : 'No microphone detected'),
-                              onPressed: _recording
-                                  ? _stopRecording
-                                  : (_voiceMicEnabled ? _startRecording : null),
-                              icon: Icon(
-                                _recording
-                                    ? Icons.stop_rounded
-                                    : Icons.mic_rounded,
-                                color: _recording ? PrivetTheme.danger : null,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Material(
-                              color: PrivetTheme.signal,
-                              borderRadius: BorderRadius.circular(14),
-                              child: InkWell(
-                                onTap: _recording ? null : _send,
-                                mouseCursor: _recording
-                                    ? SystemMouseCursors.basic
-                                    : SystemMouseCursors.click,
-                                borderRadius: BorderRadius.circular(14),
-                                child: SizedBox(
-                                  width: 48,
-                                  height: 48,
-                                  child: Icon(
-                                    _editingMessage != null
-                                        ? Icons.check_rounded
-                                        : Icons.arrow_upward_rounded,
-                                    color: _recording
-                                        ? PrivetTheme.onAccent.withValues(
-                                            alpha: 0.35,
-                                          )
-                                        : PrivetTheme.onAccent,
-                                  ),
+                            if (_draftVoice == null)
+                              IconButton(
+                                tooltip: _recording
+                                    ? 'Stop recording'
+                                    : (_voiceMicEnabled
+                                          ? 'Voice message'
+                                          : 'No microphone detected'),
+                                onPressed: _recording
+                                    ? _stopRecording
+                                    : (_voiceMicEnabled
+                                          ? _startRecording
+                                          : null),
+                                icon: Icon(
+                                  _recording
+                                      ? Icons.stop_rounded
+                                      : Icons.mic_rounded,
+                                  color:
+                                      _recording ? PrivetTheme.danger : null,
                                 ),
                               ),
-                            ),
+                            const SizedBox(width: 4),
+                            _composerPrimarySendColumn(recording: _recording),
                           ],
                         ),
                 ),
@@ -6768,6 +6749,62 @@ class _ConversationPaneState extends State<ConversationPane>
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
+  /// Big send (audio+text when voice draft). Discard matches send shape above it.
+  Widget _composerPrimarySendColumn({bool recording = false}) {
+    final sendEnabled = !recording;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_draftVoice != null) ...[
+          Tooltip(
+            message: 'Discard voice message',
+            child: Material(
+              color: PrivetTheme.danger,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                onTap: _discardVoiceDraft,
+                mouseCursor: SystemMouseCursors.click,
+                borderRadius: BorderRadius.circular(14),
+                child: const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Icon(
+                    Icons.close_rounded,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+        ],
+        Material(
+          color: PrivetTheme.signal,
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            onTap: sendEnabled ? _send : null,
+            mouseCursor: sendEnabled
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.basic,
+            borderRadius: BorderRadius.circular(14),
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Icon(
+                _editingMessage != null
+                    ? Icons.check_rounded
+                    : Icons.arrow_upward_rounded,
+                color: sendEnabled
+                    ? PrivetTheme.onAccent
+                    : PrivetTheme.onAccent.withValues(alpha: 0.35),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildComposerInput({
     required PrivetState state,
     required bool compact,
@@ -6785,7 +6822,9 @@ class _ConversationPaneState extends State<ConversationPane>
       return ComposerVoiceDraftBar(
         embedded: true,
         draft: _draftVoice!,
-        onDiscard: _discardVoiceDraft,
+        onTranscriptChanged: _onVoiceTranscriptEdited,
+        onSendText: () => unawaited(_sendVoiceDraft(VoiceSendMode.textOnly)),
+        onSendAudio: () => unawaited(_sendVoiceDraft(VoiceSendMode.audioOnly)),
       );
     }
     // WYSIWYG: type in the font picked in the "Aa" menu, not just the sent
@@ -7986,8 +8025,61 @@ class _ConversationPaneState extends State<ConversationPane>
   }
 
   void _discardVoiceDraft() {
+    _voiceTranscriptGen++;
     setState(() => _draftVoice = null);
     _syncComposerHasContent();
+  }
+
+  void _onVoiceTranscriptEdited(String value) {
+    final draft = _draftVoice;
+    if (draft == null) return;
+    // Replace the instance so ComposerVoiceDraftBar's didUpdateWidget fires.
+    setState(() {
+      _draftVoice = draft.copyWith(
+        transcript: value,
+        transcriptStatus: VoiceTranscriptStatus.ready,
+        clearTranscriptError: true,
+      );
+    });
+  }
+
+  Future<void> _beginVoiceTranscription(VoiceDraft draft) async {
+    final gen = ++_voiceTranscriptGen;
+    if (!mounted) return;
+    setState(() {
+      _draftVoice = draft.copyWith(
+        transcriptStatus: VoiceTranscriptStatus.loading,
+        clearTranscriptError: true,
+      );
+    });
+    try {
+      final text = await widget.state.transcribeVoice(
+        bytes: draft.bytes,
+        filename: draft.filename,
+        mimeType: draft.mimeType,
+      );
+      if (!mounted || gen != _voiceTranscriptGen) return;
+      final current = _draftVoice;
+      if (current == null || !identical(current.bytes, draft.bytes)) return;
+      setState(() {
+        _draftVoice = current.copyWith(
+          transcript: text,
+          transcriptStatus: VoiceTranscriptStatus.ready,
+          clearTranscriptError: true,
+        );
+      });
+    } catch (e) {
+      if (!mounted || gen != _voiceTranscriptGen) return;
+      final current = _draftVoice;
+      if (current == null || !identical(current.bytes, draft.bytes)) return;
+      final msg = e is StateError ? e.message : e.toString();
+      setState(() {
+        _draftVoice = current.copyWith(
+          transcriptStatus: VoiceTranscriptStatus.failed,
+          transcriptError: msg,
+        );
+      });
+    }
   }
 
   Future<void> _cancelRecording() async {
@@ -8045,6 +8137,7 @@ class _ConversationPaneState extends State<ConversationPane>
         unawaited(_refreshMediaPermissions());
         return;
       }
+      _voiceTranscriptGen++;
       setState(() {
         _draftVoice = null;
         _recordingElapsed = Duration.zero;
@@ -8122,15 +8215,18 @@ class _ConversationPaneState extends State<ConversationPane>
       final stamp = DateTime.now().millisecondsSinceEpoch;
       final filename = kIsWeb ? 'voice-$stamp.webm' : 'voice-$stamp.wav';
       final mimeType = kIsWeb ? 'audio/webm' : 'audio/wav';
+      final draft = VoiceDraft(
+        bytes: bytes,
+        filename: filename,
+        mimeType: mimeType,
+        transcriptStatus: VoiceTranscriptStatus.loading,
+      );
       setState(() {
-        _draftVoice = VoiceDraft(
-          bytes: bytes,
-          filename: filename,
-          mimeType: mimeType,
-        );
+        _draftVoice = draft;
         _recordingElapsed = Duration.zero;
       });
       _syncComposerHasContent();
+      unawaited(_beginVoiceTranscription(draft));
     } catch (e) {
       _voiceToast('Could not save recording: $e');
       _syncComposerHasContent();
@@ -8694,6 +8790,15 @@ class _ConversationPaneState extends State<ConversationPane>
       await _commitEditMessage();
       return;
     }
+    // Voice draft: the big send arrow always ships audio + text together
+    // (falls back to audio-only when the transcript is empty).
+    if (_draftVoice != null) {
+      final mode = _draftVoice!.hasTranscript
+          ? VoiceSendMode.both
+          : VoiceSendMode.audioOnly;
+      await _sendVoiceDraft(mode);
+      return;
+    }
     _sendInFlight = true;
     try {
       if (!await _passEnglishTrainer()) return;
@@ -8702,6 +8807,87 @@ class _ConversationPaneState extends State<ConversationPane>
     } finally {
       _sendInFlight = false;
     }
+  }
+
+  Future<void> _sendVoiceDraft(VoiceSendMode mode) async {
+    if (_sendInFlight) return;
+    final voice = _draftVoice;
+    if (voice == null) return;
+    if (voice.transcriptStatus == VoiceTranscriptStatus.loading &&
+        mode != VoiceSendMode.audioOnly) {
+      _voiceToast('Still transcribing…');
+      return;
+    }
+    final transcript = voice.transcript.trim();
+    if (mode == VoiceSendMode.textOnly && transcript.isEmpty) {
+      _voiceToast('No text to send');
+      return;
+    }
+    _sendInFlight = true;
+    try {
+      await _sendVoiceAfterGate(mode: mode, voice: voice, transcript: transcript);
+    } finally {
+      _sendInFlight = false;
+    }
+  }
+
+  Future<void> _sendVoiceAfterGate({
+    required VoiceSendMode mode,
+    required VoiceDraft voice,
+    required String transcript,
+  }) async {
+    final reply = _replyingTo;
+    final replyToId = reply?.id;
+    final snippet = _replySnippet?.trim();
+    final replyQuote = (snippet != null && snippet.isNotEmpty) ? snippet : null;
+    final replyPreview = reply == null
+        ? null
+        : ReplyPreview.fromMessage(reply, bodyOverride: replyQuote);
+    widget.state.stopOutgoingTyping();
+    final dismissKeyboard = mounted && PrivetTheme.isCompact(context);
+    _clearComposerAutocomplete();
+    _controller.clearMarks();
+    _controller.clear();
+    _voiceTranscriptGen++;
+    setState(() {
+      _draftVoice = null;
+      _replyingTo = null;
+      _replySnippet = null;
+    });
+    _syncComposerHasContent();
+    final chatId = widget.state.activeConversationId;
+    if (chatId != null) await widget.state.clearDraft(chatId);
+
+    if (mode == VoiceSendMode.textOnly) {
+      widget.state.sendText(
+        transcript,
+        replyToId: replyToId,
+        replyTo: replyPreview,
+        replyQuote: replyQuote,
+      );
+      if (dismissKeyboard) _dismissComposerKeyboard();
+      _scrollToEnd();
+      return;
+    }
+
+    final caption =
+        mode == VoiceSendMode.both && transcript.isNotEmpty ? transcript : null;
+    await widget.state.sendMediaBytes(
+      bytes: voice.bytes,
+      filename: voice.filename,
+      mimeType: voice.mimeType,
+      caption: caption,
+      asVoice: true,
+      replyToId: replyToId,
+      replyTo: replyPreview,
+    );
+    final err = widget.state.error;
+    if (err != null && err.isNotEmpty) {
+      _voiceToast(err);
+      return;
+    }
+    if (dismissKeyboard) _dismissComposerKeyboard();
+    _scrollToEnd();
   }
 
   Future<void> _sendAfterTrainer() async {
@@ -8726,32 +8912,12 @@ class _ConversationPaneState extends State<ConversationPane>
     _clearComposerAutocomplete();
     _controller.clearMarks();
     if (voice != null) {
-      final caption = text.trim();
-      _controller.clear();
-      setState(() {
-        _draftVoice = null;
-        _replyingTo = null;
-        _replySnippet = null;
-      });
-      _syncComposerHasContent();
-      final chatId = widget.state.activeConversationId;
-      if (chatId != null) await widget.state.clearDraft(chatId);
-      await widget.state.sendMediaBytes(
-        bytes: voice.bytes,
-        filename: voice.filename,
-        mimeType: voice.mimeType,
-        caption: caption.isEmpty ? null : caption,
-        asVoice: true,
-        replyToId: replyToId,
-        replyTo: replyPreview,
+      // Fallback path — prefer [_sendVoiceDraft] so Audio/Text/Both stay explicit.
+      await _sendVoiceAfterGate(
+        mode: voice.hasTranscript ? VoiceSendMode.both : VoiceSendMode.audioOnly,
+        voice: voice,
+        transcript: voice.transcript.trim(),
       );
-      final err = widget.state.error;
-      if (err != null && err.isNotEmpty) {
-        _voiceToast(err);
-        return;
-      }
-      if (dismissKeyboard) _dismissComposerKeyboard();
-      _scrollToEnd();
       return;
     }
     if (drafts.isNotEmpty) {

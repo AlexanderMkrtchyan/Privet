@@ -1871,10 +1871,15 @@ class _SingleMediaBody extends StatelessWidget {
         );
       case 'audio':
       case 'voice':
+        // Voice+transcript: text on top, clip underneath (one message).
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (caption.isNotEmpty) ...[
+              _captionText(),
+              const SizedBox(height: 8),
+            ],
             ExcludeSemantics(
               child: VoicePlayer(
                 url: _url,
@@ -1886,10 +1891,6 @@ class _SingleMediaBody extends StatelessWidget {
             if (_url.isNotEmpty) ...[
               const SizedBox(height: 4),
               _DownloadChip(url: _url, filename: _downloadName),
-            ],
-            if (caption.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              _captionText(),
             ],
           ],
         );

@@ -1,11 +1,11 @@
 /* Privet PWA service worker — local web.
- * Build stamp is injected by deploy-web.sh (20261203-135300).
+ * Build stamp is injected by deploy-web.sh (20261203-180748).
  * Network-first for app shell/JS so local deploys stay fresh; cache-first for
  * static icons/assets. API, media, and WebSocket traffic are never cached.
  */
 'use strict';
 
-const BUILD = '20261203-135300';
+const BUILD = '20261203-180748';
 const CACHE = `privet-static-${BUILD}`;
 
 const PRECACHE = [

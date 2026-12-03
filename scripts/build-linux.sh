@@ -617,8 +617,17 @@ rsync -a --delete \
   --exclude 'README.txt' \
   --exclude 'privet.png' \
   --exclude 'privet-launch.sh' \
+  --exclude 'whisper' \
+  --exclude 'whisper/**' \
   "$BUNDLE/" "$INSTALL_DIR/"
 cp "$ICON_SRC" "$INSTALL_DIR/privet.png"
+
+# On-device Whisper tiny for voice STT (optional; skip with PRIVET_SKIP_WHISPER=1).
+if [[ "${PRIVET_SKIP_WHISPER:-0}" != "1" ]]; then
+  if ! "$ROOT/scripts/install-whisper-linux.sh"; then
+    echo "Warning: Whisper install failed — voice STT will fall back to Gemini." >&2
+  fi
+fi
 cat >"$INSTALL_DIR/README.txt" <<EOF
 Privet for Linux (native) v${VERSION}
 =====================================
