@@ -168,7 +168,9 @@ rsync -az --delete \
 rsync -az "$ROOT/server/public/install/" "${REMOTE_HOST}:${REMOTE_DIR}/public/install/"
 # habitation/ is a small standalone side app (not part of the Flutter web build);
 # the --delete syncs above would otherwise wipe it from the site.
-rsync -az "$ROOT/server/public/habitation/" "${REMOTE_HOST}:${REMOTE_DIR}/public/habitation/"
+if [[ -d "$ROOT/server/public/habitation" ]]; then
+  rsync -az "$ROOT/server/public/habitation/" "${REMOTE_HOST}:${REMOTE_DIR}/public/habitation/"
+fi
 DL="$ROOT/server/public/downloads"
 ssh -o BatchMode=yes "$REMOTE_HOST" "mkdir -p '${REMOTE_DIR}/public/downloads'"
 CURRENT_DOWNLOADS=(

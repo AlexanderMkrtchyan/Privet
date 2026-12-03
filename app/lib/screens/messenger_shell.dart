@@ -78,6 +78,8 @@ import '../widgets/message_font_picker.dart';
 import '../widgets/message_tone_picker.dart';
 import '../widgets/screen_share_picker.dart';
 import '../widgets/settings_shell.dart';
+import '../widgets/weather_chip.dart';
+import '../widgets/weather_panel.dart';
 import '../widgets/terminal_block_caret.dart';
 import '../widgets/user_name.dart';
 import '../widgets/typing_indicator.dart';
@@ -348,7 +350,7 @@ class _MessengerShellState extends State<MessengerShell> {
                                     state: state,
                                   ),
                                 )
-                              : const _EmptyChat(),
+                              : _EmptyChat(state: state),
                         ),
                       ],
                     ),
@@ -713,12 +715,18 @@ class InboxPane extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(
                 compact ? 16 : 20,
                 compact ? 12 : 16,
-                12,
+                compact ? 8 : 12,
                 4,
               ),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text.rich(
+              child: WeatherChip(
+                state: state,
+                compact: compact,
+                // Desktop home weather already fills the right pane — hide the
+                // inbox temp until a conversation is open.
+                showWeather: !(DesktopTray.isSupported &&
+                    PrivetTheme.isWide(context) &&
+                    state.activeConversationId == null),
+                brand: Text.rich(
                   TextSpan(
                     children: [
                       TextSpan(
@@ -9197,10 +9205,16 @@ class _CallActionButton extends StatelessWidget {
 }
 
 class _EmptyChat extends StatelessWidget {
-  const _EmptyChat();
+  const _EmptyChat({required this.state});
+
+  final PrivetState state;
 
   @override
   Widget build(BuildContext context) {
+    // Linux / Windows only: full weather home instead of "Pick a conversation".
+    if (DesktopTray.isSupported) {
+      return WeatherPanel(state: state, embedded: true);
+    }
     return ColoredBox(
       color: PrivetTheme.panel,
       child: Center(

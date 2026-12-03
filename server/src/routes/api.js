@@ -10,6 +10,7 @@ import { remuxFaststart } from '../media/faststart.js';
 import { computeWaveform } from '../media/waveform.js';
 import { registerHabitationActivityRoutes } from './habitation_activity.js';
 import { registerHabitationStateRoutes } from './habitation_state.js';
+import { fetchNearestCityAirQuality } from '../weather/iqair.js';
 import {
   allowQuickJoin,
   createUser,
@@ -358,6 +359,29 @@ export async function registerRoutes(app) {
     const user = await requireUser(request, reply);
     if (!user) return;
     return serverAiStatus();
+  });
+
+  // IQAir nearest-city AQI (server holds the Community API key).
+  app.get('/weather/air-quality', async (request, reply) => {
+    const user = await requireUser(request, reply);
+    if (!user) return;
+    const lat = Number(request.query?.lat);
+    const lon = Number(request.query?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      return reply.code(400).send({ error: 'lat and lon required' });
+    }
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      return reply.code(400).send({ error: 'lat/lon out of range' });
+    }
+    try {
+      return await fetchNearestCityAirQuality(lat, lon);
+    } catch (err) {
+      if (err?.code === 'NO_KEY') {
+        return reply.code(503).send({ error: 'Air quality is not configured' });
+      }
+      request.log.warn({ err }, 'iqair air-quality failed');
+      return reply.code(502).send({ error: 'Air quality upstream failed' });
+    }
   });
 
   app.get('/ice', async () => ({

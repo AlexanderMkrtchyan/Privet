@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -16,15 +18,27 @@ import 'web_notifications_io.dart'
 bool get isSupported =>
     !kIsWeb && (Platform.isLinux || Platform.isWindows);
 
+const _kWinFullscreen = 'privet_win_fullscreen';
+const _kWinMaximized = 'privet_win_maximized';
+const _kWinX = 'privet_win_x';
+const _kWinY = 'privet_win_y';
+const _kWinW = 'privet_win_w';
+const _kWinH = 'privet_win_h';
+
 Future<void> initDesktopTray() async {
   if (!isSupported) return;
   await windowManager.ensureInitialized();
-  // setSkipTaskbar (used when hiding/showing) needs ITaskbarList3 on Windows.
+  // IMPORTANT: waitUntilReadyToShow() always unmaximizes / leaves fullscreen
+  // first. Restore placement must run AFTER it, or maximize never sticks.
   await windowManager.waitUntilReadyToShow();
   await windowManager.setPreventClose(true);
+  await _DesktopTrayHost.instance.restoreWindowPlacement();
   ensureDesktopFocusHooks();
   _DesktopTrayHost.instance.attach();
   await _DesktopTrayHost.instance.ensureTray();
+  // GTK may map the window at default size on first-frame; re-apply once
+  // more after the view is up so maximize/fullscreen survive cold start.
+  unawaited(_DesktopTrayHost.instance.restoreWindowPlacement(delayed: true));
 }
 
 Future<void> showDesktopWindow({String? activationToken}) =>
@@ -53,12 +67,120 @@ class _DesktopTrayHost with WindowListener, TrayListener {
   /// Serializes icon swaps — overlapping setIcon/destroy races leave the
   /// Windows tray stuck on the default glyph.
   Future<void> _chromeChain = Future.value();
+  Timer? _persistDebounce;
+  bool _restoringWindow = false;
+  /// While true, ignore resize/unmaximize noise (hide-to-tray, restore).
+  bool _suppressPersist = false;
+  /// Last intentional placement we want to keep across hide/quit.
+  bool _savedFullscreen = false;
+  bool _savedMaximized = false;
 
   void attach() {
     if (_attached) return;
     _attached = true;
     windowManager.addListener(this);
     trayManager.addListener(this);
+  }
+
+  /// Apply last-session bounds / maximized / fullscreen.
+  Future<void> restoreWindowPlacement({bool delayed = false}) async {
+    if (!isSupported) return;
+    if (delayed) {
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (_quitting) return;
+    }
+    _restoringWindow = true;
+    _suppressPersist = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final w = prefs.getDouble(_kWinW);
+      final h = prefs.getDouble(_kWinH);
+      final x = prefs.getDouble(_kWinX);
+      final y = prefs.getDouble(_kWinY);
+      final fullscreen = prefs.getBool(_kWinFullscreen) ?? false;
+      final maximized = prefs.getBool(_kWinMaximized) ?? false;
+      _savedFullscreen = fullscreen;
+      _savedMaximized = maximized;
+
+      // Restore normal bounds first (also the unmaximize size).
+      if (w != null && h != null && w >= 640 && h >= 480) {
+        try {
+          if (await windowManager.isFullScreen()) {
+            await windowManager.setFullScreen(false);
+          }
+          if (await windowManager.isMaximized()) {
+            await windowManager.unmaximize();
+          }
+          await windowManager.setBounds(
+            Rect.fromLTWH(x ?? 80, y ?? 60, w, h),
+          );
+        } catch (e, st) {
+          debugPrint('DesktopTray: setBounds failed: $e\n$st');
+        }
+      }
+      if (fullscreen) {
+        try {
+          await windowManager.setFullScreen(true);
+        } catch (e, st) {
+          debugPrint('DesktopTray: setFullScreen failed: $e\n$st');
+        }
+      } else if (maximized) {
+        try {
+          await windowManager.maximize();
+        } catch (e, st) {
+          debugPrint('DesktopTray: maximize failed: $e\n$st');
+        }
+      }
+    } catch (e, st) {
+      debugPrint('DesktopTray: restoreWindowPlacement failed: $e\n$st');
+    } finally {
+      _restoringWindow = false;
+      // Keep suppress briefly so GTK state-change echoes don't wipe prefs.
+      Future<void>.delayed(const Duration(milliseconds: 500), () {
+        if (!_quitting) _suppressPersist = false;
+      });
+    }
+  }
+
+  void _schedulePersistWindow() {
+    if (_restoringWindow || _suppressPersist || _quitting) return;
+    _persistDebounce?.cancel();
+    _persistDebounce = Timer(const Duration(milliseconds: 350), () {
+      unawaited(persistWindowPlacement());
+    });
+  }
+
+  Future<void> persistWindowPlacement() async {
+    if (!isSupported || _suppressPersist) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final fullscreen = await windowManager.isFullScreen();
+      final maximized = await windowManager.isMaximized();
+      _savedFullscreen = fullscreen;
+      _savedMaximized = maximized && !fullscreen;
+      await prefs.setBool(_kWinFullscreen, _savedFullscreen);
+      await prefs.setBool(_kWinMaximized, _savedMaximized);
+      // Keep last windowed size — don't overwrite with screen-size bounds.
+      if (!fullscreen && !maximized) {
+        final b = await windowManager.getBounds();
+        if (b.width >= 640 && b.height >= 480) {
+          await prefs.setDouble(_kWinX, b.left);
+          await prefs.setDouble(_kWinY, b.top);
+          await prefs.setDouble(_kWinW, b.width);
+          await prefs.setDouble(_kWinH, b.height);
+        }
+      }
+    } catch (e, st) {
+      debugPrint('DesktopTray: persistWindowPlacement failed: $e\n$st');
+    }
+  }
+
+  /// Snapshot placement while the window is still visible/maximized, then
+  /// freeze prefs so hide-driven unmaximize cannot overwrite them.
+  Future<void> _persistThenFreeze() async {
+    _persistDebounce?.cancel();
+    await persistWindowPlacement();
+    _suppressPersist = true;
   }
 
   /// Built once — rebuilding the GTK/AppIndicator menu on every unread tick
@@ -228,11 +350,27 @@ class _DesktopTrayHost with WindowListener, TrayListener {
     if (_quitting) return;
     await ensureTray();
     await raiseDesktopWindow(activationToken: activationToken);
+    // Hide-to-tray can clear maximized on Linux; put it back from prefs.
+    if (_savedMaximized || _savedFullscreen) {
+      try {
+        if (_savedFullscreen) {
+          await windowManager.setFullScreen(true);
+        } else if (_savedMaximized && !await windowManager.isMaximized()) {
+          await windowManager.maximize();
+        }
+      } catch (e, st) {
+        debugPrint('DesktopTray: re-apply placement on show failed: $e\n$st');
+      }
+    }
     setDesktopWindowVisible(true);
+    _suppressPersist = false;
   }
 
   Future<void> hideToTray() async {
     if (_quitting) return;
+    // Capture maximized/fullscreen BEFORE hide — GTK often emits unmaximize
+    // when the window is hidden, which would otherwise wipe prefs.
+    await _persistThenFreeze();
     await ensureTray();
     // Drop from the taskbar while in tray (Windows); Linux ignores harmlessly.
     if (Platform.isWindows) {
@@ -262,6 +400,8 @@ class _DesktopTrayHost with WindowListener, TrayListener {
   Future<void> quit() async {
     if (_quitting) return;
     _quitting = true;
+    // Persist while still visible, then freeze against destroy teardown.
+    await _persistThenFreeze();
     windowManager.removeListener(this);
     trayManager.removeListener(this);
     await shutdown();
@@ -285,6 +425,33 @@ class _DesktopTrayHost with WindowListener, TrayListener {
     if (_quitting) return;
     unawaited(hideToTray());
   }
+
+  @override
+  void onWindowResize() => _schedulePersistWindow();
+
+  @override
+  void onWindowMove() => _schedulePersistWindow();
+
+  @override
+  void onWindowMaximize() {
+    // Persist immediately — power-off / kill soon after maximize must stick.
+    if (_restoringWindow || _suppressPersist || _quitting) return;
+    _persistDebounce?.cancel();
+    unawaited(persistWindowPlacement());
+  }
+
+  @override
+  void onWindowUnmaximize() => _schedulePersistWindow();
+
+  @override
+  void onWindowEnterFullScreen() {
+    if (_restoringWindow || _suppressPersist || _quitting) return;
+    _persistDebounce?.cancel();
+    unawaited(persistWindowPlacement());
+  }
+
+  @override
+  void onWindowLeaveFullScreen() => _schedulePersistWindow();
 
   @override
   void onTrayIconMouseDown() {

@@ -8,6 +8,7 @@ import 'package:http_parser/http_parser.dart';
 
 import '../models.dart';
 import '../util/media_kind.dart';
+import '../util/weather.dart';
 
 class ApiClient {
   ApiClient({String? baseUrl}) : baseUrl = baseUrl ?? resolveBaseUrl();
@@ -980,6 +981,31 @@ class ApiClient {
   Future<Map<String, dynamic>> aiStatus() async {
     final res = await http.get(_u('/ai/status'), headers: _authHeaders);
     return _decode(res);
+  }
+
+  /// IQAir nearest-city AQI via server proxy (key stays on the server).
+  Future<WeatherAirQuality?> airQuality({
+    required double lat,
+    required double lon,
+  }) async {
+    try {
+      final res = await http
+          .get(
+            _u('/weather/air-quality').replace(
+              queryParameters: {
+                'lat': lat.toString(),
+                'lon': lon.toString(),
+              },
+            ),
+            headers: _authHeaders,
+          )
+          .timeout(const Duration(seconds: 12));
+      if (res.statusCode == 503 || res.statusCode == 502) return null;
+      final data = _decode(res);
+      return WeatherAirQuality.fromJson(data);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Yields [bytes] in chunks so [onProgress] can track the upload body.

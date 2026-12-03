@@ -62,6 +62,8 @@ import 'util/mobile_app_lifecycle.dart';
 import 'util/video_cache.dart';
 import 'util/shared_intent.dart';
 import 'util/web_notifications.dart';
+import 'util/weather.dart';
+import 'util/home_news.dart';
 
 /// How Privet AI replies are delivered once the user enables AI.
 enum AiUsageScope {
@@ -2571,6 +2573,22 @@ class PrivetState extends ChangeNotifier {
   /// App appearance mode (device-local). Applied by the root [MaterialApp].
   ThemeMode themeMode = ThemeMode.dark;
 
+  /// Inbox weather chip units (device-local).
+  WeatherUnit weatherUnit = WeatherUnit.celsius;
+  WeatherWindUnit weatherWindUnit = WeatherWindUnit.kmh;
+  WeatherPressureUnit weatherPressureUnit = WeatherPressureUnit.hpa;
+  WeatherPrecipUnit weatherPrecipUnit = WeatherPrecipUnit.mm;
+
+  /// Manual or last-known IP weather place (device-local). Null → resolve via IP.
+  WeatherPlace? weatherPlace;
+
+  /// On-device home news interests (clicks / like / hide). Not synced.
+  HomeNewsPrefs homeNewsPrefs = HomeNewsPrefs();
+
+  /// City "Did you know?" tile dismissed for this app process only.
+  /// Cleared on next launch so the tile always returns at startup.
+  bool cityFactDismissedThisSession = false;
+
   /// Chosen accent seed (device-local). Derived per light/dark in PrivetTheme.
   Color accent = const Color(0xFFB6F24A);
 
@@ -2995,6 +3013,22 @@ class PrivetState extends ChangeNotifier {
     );
     setCustomShortcodes(activeCustomShortcodePairs(customShortcodes));
     themeMode = _themeModeFromStorage(prefs.getString('privet_theme_mode'));
+    weatherUnit = WeatherUnit.fromStorage(prefs.getString('privet_weather_unit'));
+    weatherWindUnit = WeatherWindUnit.fromStorage(
+      prefs.getString('privet_weather_wind_unit'),
+    );
+    weatherPressureUnit = WeatherPressureUnit.fromStorage(
+      prefs.getString('privet_weather_pressure_unit'),
+    );
+    weatherPrecipUnit = WeatherPrecipUnit.fromStorage(
+      prefs.getString('privet_weather_precip_unit'),
+    );
+    weatherPlace = WeatherService.decodePlace(
+      prefs.getString('privet_weather_place'),
+    );
+    homeNewsPrefs = HomeNewsPrefs.fromJson(
+      prefs.getString('privet_home_news_prefs'),
+    );
     messageEntranceStyle = MessageEntranceStyle.fromStorage(
       prefs.getString('privet_message_entrance'),
     );
@@ -3532,6 +3566,183 @@ class PrivetState extends ChangeNotifier {
     notifySession();
     final prefs = await _prefs();
     await prefs.setString('privet_theme_mode', value.name);
+  }
+
+  Future<void> setWeatherUnit(WeatherUnit value) async {
+    if (weatherUnit == value) return;
+    weatherUnit = value;
+    notifySession();
+    final prefs = await _prefs();
+    await prefs.setString('privet_weather_unit', value.storage);
+  }
+
+  Future<void> setWeatherWindUnit(WeatherWindUnit value) async {
+    if (weatherWindUnit == value) return;
+    weatherWindUnit = value;
+    notifySession();
+    final prefs = await _prefs();
+    await prefs.setString('privet_weather_wind_unit', value.storage);
+  }
+
+  Future<void> setWeatherPressureUnit(WeatherPressureUnit value) async {
+    if (weatherPressureUnit == value) return;
+    weatherPressureUnit = value;
+    notifySession();
+    final prefs = await _prefs();
+    await prefs.setString('privet_weather_pressure_unit', value.storage);
+  }
+
+  Future<void> setWeatherPrecipUnit(WeatherPrecipUnit value) async {
+    if (weatherPrecipUnit == value) return;
+    weatherPrecipUnit = value;
+    notifySession();
+    final prefs = await _prefs();
+    await prefs.setString('privet_weather_precip_unit', value.storage);
+  }
+
+  Future<void> setWeatherPlace(WeatherPlace? value) async {
+    final prev = weatherPlace;
+    if (prev != null &&
+        value != null &&
+        prev.latitude == value.latitude &&
+        prev.longitude == value.longitude &&
+        prev.name == value.name &&
+        prev.country == value.country &&
+        prev.fromIp == value.fromIp) {
+      return;
+    }
+    weatherPlace = value;
+    notifySession();
+    final prefs = await _prefs();
+    if (value == null) {
+      await prefs.remove('privet_weather_place');
+    } else {
+      await prefs.setString('privet_weather_place', jsonEncode(value.toJson()));
+    }
+  }
+
+  Future<void> _persistHomeNewsPrefs() async {
+    final prefs = await _prefs();
+    await prefs.setString(
+      'privet_home_news_prefs',
+      jsonEncode(homeNewsPrefs.toJson()),
+    );
+  }
+
+  Future<void> recordHomeNewsOpen(HomeNewsItem item) async {
+    homeNewsPrefs = HomeNewsService.applyOpen(homeNewsPrefs, item);
+    await _persistHomeNewsPrefs();
+  }
+
+  Future<void> recordHomeNewsLike(HomeNewsItem item) async {
+    homeNewsPrefs = HomeNewsService.applyLike(homeNewsPrefs, item);
+    notifySession();
+    await _persistHomeNewsPrefs();
+  }
+
+  Future<void> recordHomeNewsHide(HomeNewsItem item) async {
+    homeNewsPrefs = HomeNewsService.applyHide(homeNewsPrefs, item);
+    notifySession();
+    await _persistHomeNewsPrefs();
+  }
+
+  void dismissCityFactForSession() {
+    if (cityFactDismissedThisSession) return;
+    cityFactDismissedThisSession = true;
+    notifySession();
+  }
+
+  Future<void> setHomeNewsSelectedTag(String? tagId) async {
+    final next = tagId?.trim();
+    final normalized =
+        (next == null || next.isEmpty || next == 'forYou') ? null : next;
+    if (homeNewsPrefs.selectedTagId == normalized) return;
+    final prefs = homeNewsPrefs.copy();
+    // copy() keeps selectedTagId from original — assign via new instance.
+    homeNewsPrefs = HomeNewsPrefs(
+      sourceWeights: prefs.sourceWeights,
+      keywordWeights: prefs.keywordWeights,
+      topicWeights: prefs.topicWeights,
+      dismissedIds: prefs.dismissedIds,
+      likedIds: prefs.likedIds,
+      activeTagIds: prefs.activeTagIds,
+      customTagLabels: prefs.customTagLabels,
+      selectedTagId: normalized,
+      localNewsEnabled: prefs.localNewsEnabled,
+    );
+    notifySession();
+    await _persistHomeNewsPrefs();
+  }
+
+  Future<void> addHomeNewsTag(String label) async {
+    final tag = HomeNewsTag.custom(label);
+    if (tag.label.isEmpty) return;
+    if (homeNewsPrefs.activeTagIds.contains(tag.id)) {
+      await setHomeNewsSelectedTag(tag.id);
+      return;
+    }
+    final prefs = homeNewsPrefs.copy();
+    homeNewsPrefs = HomeNewsPrefs(
+      sourceWeights: prefs.sourceWeights,
+      keywordWeights: prefs.keywordWeights,
+      topicWeights: prefs.topicWeights,
+      dismissedIds: prefs.dismissedIds,
+      likedIds: prefs.likedIds,
+      activeTagIds: [...prefs.activeTagIds, tag.id],
+      customTagLabels: {...prefs.customTagLabels, tag.id: tag.label},
+      selectedTagId: tag.id,
+      localNewsEnabled: prefs.localNewsEnabled,
+    );
+    notifySession();
+    await _persistHomeNewsPrefs();
+  }
+
+  Future<void> addHomeNewsBuiltInTag(String tagId) async {
+    final tag = HomeNewsTag.builtIn(tagId);
+    if (tag == null) return;
+    if (homeNewsPrefs.activeTagIds.contains(tag.id)) {
+      await setHomeNewsSelectedTag(tag.id);
+      return;
+    }
+    final prefs = homeNewsPrefs.copy();
+    homeNewsPrefs = HomeNewsPrefs(
+      sourceWeights: prefs.sourceWeights,
+      keywordWeights: prefs.keywordWeights,
+      topicWeights: prefs.topicWeights,
+      dismissedIds: prefs.dismissedIds,
+      likedIds: prefs.likedIds,
+      activeTagIds: [...prefs.activeTagIds, tag.id],
+      customTagLabels: prefs.customTagLabels,
+      selectedTagId: tag.id,
+      localNewsEnabled: prefs.localNewsEnabled,
+    );
+    notifySession();
+    await _persistHomeNewsPrefs();
+  }
+
+  Future<void> removeHomeNewsTag(String tagId) async {
+    final prefs = homeNewsPrefs.copy();
+    final nextIds = prefs.activeTagIds.where((id) => id != tagId).toList();
+    if (nextIds.length == prefs.activeTagIds.length) return;
+    final custom = Map<String, String>.from(prefs.customTagLabels)
+      ..remove(tagId);
+    final selected =
+        prefs.selectedTagId == tagId ? null : prefs.selectedTagId;
+    homeNewsPrefs = HomeNewsPrefs(
+      sourceWeights: prefs.sourceWeights,
+      keywordWeights: prefs.keywordWeights,
+      topicWeights: prefs.topicWeights,
+      dismissedIds: prefs.dismissedIds,
+      likedIds: prefs.likedIds,
+      activeTagIds: nextIds.isEmpty
+          ? List<String>.from(HomeNewsTag.defaultActiveIds)
+          : nextIds,
+      customTagLabels: custom,
+      selectedTagId: selected,
+      localNewsEnabled: prefs.localNewsEnabled,
+    );
+    notifySession();
+    await _persistHomeNewsPrefs();
   }
 
   Future<void> setMessageEntranceStyle(MessageEntranceStyle value) async {
