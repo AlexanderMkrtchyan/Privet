@@ -9,6 +9,7 @@ import 'package:local_notifier/local_notifier.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'desktop_window_present_io.dart';
+import 'sounds_catalog.dart';
 
 /// Desktop focus / visibility for unread badges (Linux / Windows / macOS).
 ///
@@ -78,11 +79,14 @@ Future<bool> _initAndroidNotifications() async {
       .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
   await androidPlugin?.createNotificationChannel(
-    const AndroidNotificationChannel(
+    AndroidNotificationChannel(
       'privet_messages',
       'Messages',
       description: 'New chat messages',
       importance: Importance.high,
+      sound: RawResourceAndroidNotificationSound(
+        messageSoundAndroidRaw(defaultMessageSoundId),
+      ),
     ),
   );
   await androidPlugin?.createNotificationChannel(
@@ -298,6 +302,7 @@ Future<void> _showAndroidNotification({
             ? AndroidNotificationCategory.call
             : AndroidNotificationCategory.message,
         fullScreenIntent: isCall,
+        playSound: isCall,
       ),
     ),
     payload: payload,

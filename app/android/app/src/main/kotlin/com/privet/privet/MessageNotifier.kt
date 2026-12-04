@@ -9,7 +9,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.media.RingtoneManager
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.RemoteMessage
@@ -27,27 +28,87 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * [showIfSwallowed] posts the banner only in that unlocked-but-not-visible
  * case. Lock-screen delivery stays with the OS.
+ *
+ * Channel sound follows Settings → message tone ([R.raw.msg_*]), same ids as
+ * Dart [playMessageSound]. Android freezes channel sound at create, so
+ * [ensureChannel] deletes + recreates when the preference changes. Foreground
+ * Dart still plays the tone and posts silent local toasts.
  */
 object MessageNotifier {
     const val CHANNEL_ID = "privet_messages"
     private const val PREFS = "privet_message_channel"
     private const val KEY_BUMPED = "bumped_high_v1"
+    /** Last sound id baked into the live channel (Android freezes sound). */
+    private const val KEY_SOUND_ID = "channel_sound_id"
+    private const val FLUTTER_PREFS = "FlutterSharedPreferences"
+    private const val FLUTTER_SOUND_KEY = "flutter.privet_message_sound_id"
+    private const val DEFAULT_SOUND_ID = "classic"
     private val shownIds = ConcurrentHashMap.newKeySet<String>()
 
+    private val knownSoundIds = setOf(
+        "classic",
+        "soft_rise",
+        "glass_ping",
+        "marimba",
+        "crystal",
+        "soft_drop",
+        "warm_knock",
+        "beep",
+        "chirp",
+        "crystal_phone",
+        "fade_in",
+        "frog",
+        "harp",
+        "moment",
+        "wind_chime",
+    )
+
+    fun resolveSoundId(context: Context): String {
+        val raw = context
+            .getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
+            .getString(FLUTTER_SOUND_KEY, null)
+            ?.trim()
+            .orEmpty()
+        return if (raw.isNotEmpty() && knownSoundIds.contains(raw)) raw else DEFAULT_SOUND_ID
+    }
+
+    fun messageSoundUri(context: Context, soundId: String = resolveSoundId(context)): Uri {
+        val resId = rawResId(context, soundId)
+        return Uri.parse("android.resource://${context.packageName}/$resId")
+    }
+
+    private fun rawResId(context: Context, soundId: String): Int {
+        val name = "msg_${if (knownSoundIds.contains(soundId)) soundId else DEFAULT_SOUND_ID}"
+        val id = context.resources.getIdentifier(name, "raw", context.packageName)
+        if (id != 0) return id
+        return context.resources.getIdentifier("msg_classic", "raw", context.packageName)
+    }
+
+    /**
+     * Recreate [CHANNEL_ID] when missing, below HIGH, or when Settings picks
+     * a different message tone. Safe to call often; no-op when already matched.
+     */
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wantSound = resolveSoundId(context)
         val existing = nm.getNotificationChannel(CHANNEL_ID)
         // Android ignores a later importance upgrade. FCM creates a missing
         // channel at DEFAULT, which never pops a banner while the screen is on.
-        if (existing != null &&
+        val needsImportanceBump = existing != null &&
             existing.importance < NotificationManager.IMPORTANCE_HIGH &&
             !prefs.getBoolean(KEY_BUMPED, false)
-        ) {
+        val appliedSound = prefs.getString(KEY_SOUND_ID, null)
+        val needsSoundBump = existing != null && appliedSound != wantSound
+        if (needsImportanceBump || needsSoundBump) {
             nm.deleteNotificationChannel(CHANNEL_ID)
         }
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Messages",
@@ -57,14 +118,14 @@ object MessageNotifier {
                 enableVibration(true)
                 setShowBadge(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setSound(
-                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                    null,
-                )
+                setSound(messageSoundUri(context, wantSound), attrs)
             }
             nm.createNotificationChannel(channel)
         }
-        prefs.edit().putBoolean(KEY_BUMPED, true).apply()
+        prefs.edit()
+            .putBoolean(KEY_BUMPED, true)
+            .putString(KEY_SOUND_ID, wantSound)
+            .apply()
     }
 
     /**
@@ -142,7 +203,7 @@ object MessageNotifier {
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(content)
-            .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+            // Channel owns the selected Privet ding.
 
         try {
             builder.setLargeIcon(

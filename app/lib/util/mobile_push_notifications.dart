@@ -5,11 +5,25 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'mobile_app_lifecycle.dart';
 import 'mobile_push_io.dart';
+import 'sounds_catalog.dart';
 
 FlutterLocalNotificationsPlugin? _plugin;
 bool _pluginReady = false;
 
 const _fsiChannel = MethodChannel('privet/notifications');
+
+/// Rebuild Android `privet_messages` channel so killed-app FCM uses [soundId].
+Future<void> syncAndroidMessageChannelSound(String soundId) async {
+  if (kIsWeb) return;
+  try {
+    await _fsiChannel.invokeMethod<String>(
+      'syncMessageChannelSound',
+      {'soundId': resolveMessageSoundId(soundId)},
+    );
+  } catch (e, st) {
+    debugPrint('[privet] sync message channel sound failed: $e\n$st');
+  }
+}
 
 /// Android 14+ blocks full-screen call intents until the user flips the
 /// "Full-screen notifications" switch for this app. Prompt once when it is
@@ -71,12 +85,17 @@ Future<void> initMobileNotificationPlugin({
   final androidPlugin = _plugin!
       .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
+  // Native MessageNotifier.ensureChannel owns recreate-on-tone-change;
+  // Flutter create is a no-op if the channel already exists.
   await androidPlugin?.createNotificationChannel(
-    const AndroidNotificationChannel(
+    AndroidNotificationChannel(
       'privet_messages',
       'Messages',
       description: 'New chat messages',
       importance: Importance.high,
+      sound: RawResourceAndroidNotificationSound(
+        messageSoundAndroidRaw(defaultMessageSoundId),
+      ),
     ),
   );
   await androidPlugin?.createNotificationChannel(
@@ -254,6 +273,9 @@ Future<void> showMobileNotification({
         visibility: NotificationVisibility.public,
         autoCancel: !isCall,
         onlyAlertOnce: !isCall,
+        // Foreground/WS already plays playMessageSound; FCM/OS channel sound
+        // covers background/killed. Local toasts must stay silent or we ding twice.
+        playSound: isCall,
         tag: tag,
         ticker: isCall ? null : title,
         // Full-color logo shown in the shade / heads-up / lock screen.

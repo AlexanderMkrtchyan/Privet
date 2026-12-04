@@ -2994,6 +2994,7 @@ class PrivetState extends ChangeNotifier {
       prefs.getString('privet_message_sound_id'),
     );
     setActiveMessageSoundId(messageSoundId);
+    unawaited(syncAndroidMessageChannelSound(messageSoundId));
     notificationsEnabled =
         prefs.getBool('privet_notifications_enabled') ?? true;
     autocompleteEnabled = prefs.getBool('privet_autocomplete_enabled') ?? true;
@@ -3154,6 +3155,8 @@ class PrivetState extends ChangeNotifier {
     notifySession();
     final prefs = await _prefs();
     await prefs.setString('privet_message_sound_id', messageSoundId);
+    // Prefs first so native reads the new id, then recreate the OS channel.
+    unawaited(syncAndroidMessageChannelSound(messageSoundId));
   }
 
   Future<void> setNotificationsEnabled(bool value) async {
@@ -7221,7 +7224,11 @@ Examples:
             break;
           }
         }
-        if (!muted && soundEnabled) {
+        // Mobile background/killed: FCM channel plays Privet's ding. Playing
+        // here too would double with the OS notification sound.
+        if (!muted &&
+            soundEnabled &&
+            (!_isMobilePlatform || mobileAppInForeground)) {
           playMessageSound(messageId: message.id);
         }
       }
@@ -7669,9 +7676,12 @@ Examples:
       if (!gained) continue;
       // Already looking at that chat in a focused window — no need to shout.
       if (activeConversationId == c.id && !backgrounded) continue;
-      if (soundEnabled) playMessageSound(messageId: last.id);
+      if (soundEnabled &&
+          (!_isMobilePlatform || mobileAppInForeground)) {
+        playMessageSound(messageId: last.id);
+      }
       if (!notificationsEnabled) continue;
-      // Phones backgrounded: FCM owns the OS toast.
+      // Phones backgrounded: FCM owns the OS toast (+ channel ding).
       if (_isMobilePlatform && !mobileAppInForeground) continue;
       final senderName = last.sender.displayName.isNotEmpty
           ? last.sender.displayName

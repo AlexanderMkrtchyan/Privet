@@ -149,6 +149,10 @@ String messageSoundAssetWav(String? id) => messageSoundOption(id).assetWav;
 
 String messageSoundAssetMp3(String? id) => messageSoundOption(id).assetMp3;
 
+/// Android `res/raw` name (no extension) for the OS notification channel.
+String messageSoundAndroidRaw(String? id) =>
+    'msg_${resolveMessageSoundId(id)}';
+
 /// Classical pieces for outgoing ringback — one is picked at random each time.
 const outgoingCallAssets = <String>[
   'sounds/outgoing/01.mp3',

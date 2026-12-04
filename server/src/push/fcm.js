@@ -113,7 +113,8 @@ async function sendV1(sa, token, { title, body, data = {}, isCall }) {
             notification: {
               channel_id: channelId,
               icon: 'ic_stat_privet',
-              sound: 'default',
+              // Channel owns the Settings tone (res/raw/msg_*). Do not force
+              // the phone default here or killed-app alerts sound alien.
               // Omit click_action so Android opens the launcher MainActivity
               // (FLUTTER_NOTIFICATION_CLICK without a matching filter used to
               // steal focus / pause YouTube without bringing Privet forward).
@@ -186,7 +187,8 @@ async function sendLegacy(token, { title, body, data = {}, isCall }) {
             notification: {
               title: String(title || 'Privet').slice(0, 100),
               body: String(body || '').slice(0, 200),
-              sound: 'default',
+              // Channel owns Privet ding; avoid phone-default double/alien tone.
+              sound: 'privet_message',
               icon: 'ic_stat_privet',
               android_channel_id: channelId,
               ...(tag ? { tag } : {}),

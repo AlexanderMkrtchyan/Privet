@@ -157,6 +157,11 @@ class MainActivity : FlutterActivity() {
                     bringMainActivityToFront()
                     result.success(null)
                 }
+                // Settings tone → OS channel (killed-app FCM uses this sound).
+                "syncMessageChannelSound" -> {
+                    MessageNotifier.ensureChannel(this)
+                    result.success(MessageNotifier.resolveSoundId(this))
+                }
                 else -> result.notImplemented()
             }
         }

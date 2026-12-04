@@ -759,7 +759,7 @@ class _NewsCardState extends State<_NewsCard> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  flex: 5,
+                  flex: 3,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -770,8 +770,8 @@ class _NewsCardState extends State<_NewsCard> {
                       if (video)
                         Center(
                           child: Container(
-                            width: 44,
-                            height: 44,
+                            width: 48,
+                            height: 48,
                             decoration: BoxDecoration(
                               color: Colors.black.withValues(alpha: 0.55),
                               shape: BoxShape.circle,
@@ -783,7 +783,7 @@ class _NewsCardState extends State<_NewsCard> {
                             child: const Icon(
                               Icons.play_arrow_rounded,
                               color: Colors.white,
-                              size: 30,
+                              size: 32,
                             ),
                           ),
                         ),
@@ -826,9 +826,9 @@ class _NewsCardState extends State<_NewsCard> {
                   ),
                 ),
                 Expanded(
-                  flex: 6,
+                  flex: 2,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(9, 8, 9, 6),
+                    padding: const EdgeInsets.fromLTRB(10, 9, 10, 7),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -839,7 +839,7 @@ class _NewsCardState extends State<_NewsCard> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: PrivetTheme.paper,
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w700,
                               height: 1.25,
                             ),
@@ -855,7 +855,7 @@ class _NewsCardState extends State<_NewsCard> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: PrivetTheme.mist,
-                                  fontSize: 10.5,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),

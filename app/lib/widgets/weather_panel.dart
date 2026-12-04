@@ -61,11 +61,27 @@ class _WeatherPanelState extends State<WeatherPanel> {
   _HourlyGraphMetric? _graphMetric;
   bool _settingsOpen = false;
 
+  /// Desktop news dock height. Null = default (flush under metrics).
+  double? _newsHeight;
+
   final _bodyScroll = ScrollController();
   final _locationCtrl = TextEditingController();
   List<WeatherPlace> _hits = const [];
   bool _searching = false;
   Timer? _debounce;
+
+  static const double _desktopSceneH = 188;
+  static const double _newsHandleH = 10;
+  static const double _newsMinH = 210;
+  static const double _newsTwoRowH = 320;
+
+  /// Settings gear + day/night arc (scene + timeline) — news max stops here.
+  double get _newsTopMin =>
+      56 + (_desktopSceneH + 28) + 30 + 2; // gear + stage + timeline + pad
+
+  /// Full hero (arc + big temp) + metrics strip under it.
+  double get _newsDefaultTop =>
+      _newsTopMin + 81 + 8 + 60; // temp row + pad + metrics
 
   void _toggleGraphMetric(_HourlyGraphMetric metric) {
     setState(() {
@@ -500,17 +516,23 @@ class _WeatherPanelState extends State<WeatherPanel> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Tall panes get two news rows; news owns a fixed bottom band.
-        final twoNewsRows = constraints.maxHeight >= 780;
-        final newsBand = (constraints.maxHeight *
-                (twoNewsRows ? 0.40 : 0.28))
-            .clamp(twoNewsRows ? 260.0 : 168.0, twoNewsRows ? 420.0 : 260.0);
-        final sceneH = twoNewsRows ? 176.0 : 200.0;
+        final paneH = constraints.maxHeight;
+        final maxNews = paneH - _newsTopMin - _newsHandleH;
+        final showNews = maxNews >= _newsMinH;
+        final defaultNews = (paneH - _newsDefaultTop - _newsHandleH)
+            .clamp(_newsMinH, maxNews)
+            .toDouble();
+        final newsH = showNews
+            ? (_newsHeight ?? defaultNews)
+                .clamp(_newsMinH, maxNews)
+                .toDouble()
+            : 0.0;
+        final twoNewsRows = newsH >= _newsTwoRowH;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Only the weather scrolls.
+            // Weather scrolls above the news dock.
             Expanded(
               child: ListView(
                 controller: _bodyScroll,
@@ -528,7 +550,7 @@ class _WeatherPanelState extends State<WeatherPanel> {
                       day: selectedDay,
                       liveNow: isToday,
                       flush: true,
-                      sceneHeight: sceneH,
+                      sceneHeight: _desktopSceneH,
                       fxKind: isToday
                           ? forecast.condition.fx
                           : (selectedDay?.condition.fx ??
@@ -601,14 +623,26 @@ class _WeatherPanelState extends State<WeatherPanel> {
                 ],
               ),
             ),
-            // Fixed bottom news band — fills the lower part of the pane.
-            SizedBox(
-              height: newsBand,
-              child: HomeNewsDock(
-                state: widget.state,
-                twoRows: twoNewsRows,
+            if (showNews) ...[
+              _NewsResizeHandle(
+                onDrag: (deltaDy) {
+                  final base = _newsHeight ?? newsH;
+                  // Drag up (negative dy) → taller news.
+                  setState(() {
+                    _newsHeight = (base - deltaDy)
+                        .clamp(_newsMinH, maxNews)
+                        .toDouble();
+                  });
+                },
               ),
-            ),
+              SizedBox(
+                height: newsH,
+                child: HomeNewsDock(
+                  state: widget.state,
+                  twoRows: twoNewsRows,
+                ),
+              ),
+            ],
           ],
         );
       },
@@ -2208,6 +2242,39 @@ class _HourlyStripState extends State<_HourlyStrip> {
                 ),
               );
             },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Drag handle above the desktop news dock — pull up toward the day arc,
+/// down to a single news row.
+class _NewsResizeHandle extends StatelessWidget {
+  const _NewsResizeHandle({required this.onDrag});
+
+  final ValueChanged<double> onDrag;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeUpDown,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onVerticalDragUpdate: (details) => onDrag(details.delta.dy),
+        child: SizedBox(
+          height: _WeatherPanelState._newsHandleH,
+          width: double.infinity,
+          child: Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: PrivetTheme.mist.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
           ),
         ),
       ),
