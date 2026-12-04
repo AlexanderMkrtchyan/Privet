@@ -79,10 +79,9 @@ class PrivetFCMService : FirebaseMessagingService() {
         }
 
         if (type != "call.incoming") {
-            // Notification-payload chat pushes call this only when FCM thinks
-            // the app is foreground — which, screen on, includes "using
-            // another app". The system will not post a banner in that case.
-            MessageNotifier.showIfSwallowed(this, message)
+            // FCM often skips the OS banner while the process is alive
+            // (minimized / lock screen). Post whenever the UI is hidden.
+            MessageNotifier.showIfUiHidden(this, message)
             return
         }
 

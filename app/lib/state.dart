@@ -2586,10 +2586,6 @@ class PrivetState extends ChangeNotifier {
   /// On-device home news interests (clicks / like / hide). Not synced.
   HomeNewsPrefs homeNewsPrefs = HomeNewsPrefs();
 
-  /// City "Did you know?" tile dismissed for this app process only.
-  /// Cleared on next launch so the tile always returns at startup.
-  bool cityFactDismissedThisSession = false;
-
   /// Chosen accent seed (device-local). Derived per light/dark in PrivetTheme.
   Color accent = const Color(0xFFB6F24A);
 
@@ -3651,30 +3647,12 @@ class PrivetState extends ChangeNotifier {
     await _persistHomeNewsPrefs();
   }
 
-  void dismissCityFactForSession() {
-    if (cityFactDismissedThisSession) return;
-    cityFactDismissedThisSession = true;
-    notifySession();
-  }
-
   Future<void> setHomeNewsSelectedTag(String? tagId) async {
     final next = tagId?.trim();
     final normalized =
         (next == null || next.isEmpty || next == 'forYou') ? null : next;
     if (homeNewsPrefs.selectedTagId == normalized) return;
-    final prefs = homeNewsPrefs.copy();
-    // copy() keeps selectedTagId from original — assign via new instance.
-    homeNewsPrefs = HomeNewsPrefs(
-      sourceWeights: prefs.sourceWeights,
-      keywordWeights: prefs.keywordWeights,
-      topicWeights: prefs.topicWeights,
-      dismissedIds: prefs.dismissedIds,
-      likedIds: prefs.likedIds,
-      activeTagIds: prefs.activeTagIds,
-      customTagLabels: prefs.customTagLabels,
-      selectedTagId: normalized,
-      localNewsEnabled: prefs.localNewsEnabled,
-    );
+    homeNewsPrefs = homeNewsPrefs.copyWith(selectedTagId: normalized);
     notifySession();
     await _persistHomeNewsPrefs();
   }
@@ -3686,17 +3664,13 @@ class PrivetState extends ChangeNotifier {
       await setHomeNewsSelectedTag(tag.id);
       return;
     }
-    final prefs = homeNewsPrefs.copy();
-    homeNewsPrefs = HomeNewsPrefs(
-      sourceWeights: prefs.sourceWeights,
-      keywordWeights: prefs.keywordWeights,
-      topicWeights: prefs.topicWeights,
-      dismissedIds: prefs.dismissedIds,
-      likedIds: prefs.likedIds,
-      activeTagIds: [...prefs.activeTagIds, tag.id],
-      customTagLabels: {...prefs.customTagLabels, tag.id: tag.label},
+    homeNewsPrefs = homeNewsPrefs.copyWith(
+      activeTagIds: [...homeNewsPrefs.activeTagIds, tag.id],
+      customTagLabels: {
+        ...homeNewsPrefs.customTagLabels,
+        tag.id: tag.label,
+      },
       selectedTagId: tag.id,
-      localNewsEnabled: prefs.localNewsEnabled,
     );
     notifySession();
     await _persistHomeNewsPrefs();
@@ -3709,45 +3683,85 @@ class PrivetState extends ChangeNotifier {
       await setHomeNewsSelectedTag(tag.id);
       return;
     }
-    final prefs = homeNewsPrefs.copy();
-    homeNewsPrefs = HomeNewsPrefs(
-      sourceWeights: prefs.sourceWeights,
-      keywordWeights: prefs.keywordWeights,
-      topicWeights: prefs.topicWeights,
-      dismissedIds: prefs.dismissedIds,
-      likedIds: prefs.likedIds,
-      activeTagIds: [...prefs.activeTagIds, tag.id],
-      customTagLabels: prefs.customTagLabels,
+    homeNewsPrefs = homeNewsPrefs.copyWith(
+      activeTagIds: [...homeNewsPrefs.activeTagIds, tag.id],
       selectedTagId: tag.id,
-      localNewsEnabled: prefs.localNewsEnabled,
     );
     notifySession();
     await _persistHomeNewsPrefs();
   }
 
   Future<void> removeHomeNewsTag(String tagId) async {
-    final prefs = homeNewsPrefs.copy();
-    final nextIds = prefs.activeTagIds.where((id) => id != tagId).toList();
-    if (nextIds.length == prefs.activeTagIds.length) return;
-    final custom = Map<String, String>.from(prefs.customTagLabels)
+    final nextIds =
+        homeNewsPrefs.activeTagIds.where((id) => id != tagId).toList();
+    if (nextIds.length == homeNewsPrefs.activeTagIds.length) return;
+    final custom = Map<String, String>.from(homeNewsPrefs.customTagLabels)
       ..remove(tagId);
     final selected =
-        prefs.selectedTagId == tagId ? null : prefs.selectedTagId;
-    homeNewsPrefs = HomeNewsPrefs(
-      sourceWeights: prefs.sourceWeights,
-      keywordWeights: prefs.keywordWeights,
-      topicWeights: prefs.topicWeights,
-      dismissedIds: prefs.dismissedIds,
-      likedIds: prefs.likedIds,
+        homeNewsPrefs.selectedTagId == tagId ? null : homeNewsPrefs.selectedTagId;
+    homeNewsPrefs = homeNewsPrefs.copyWith(
       activeTagIds: nextIds.isEmpty
           ? List<String>.from(HomeNewsTag.defaultActiveIds)
           : nextIds,
       customTagLabels: custom,
       selectedTagId: selected,
-      localNewsEnabled: prefs.localNewsEnabled,
     );
     notifySession();
     await _persistHomeNewsPrefs();
+  }
+
+  Future<void> setHomeNewsOutletEnabled({
+    required List<String> feedIds,
+    required bool enabled,
+  }) async {
+    if (feedIds.isEmpty) return;
+    final next = Set<String>.from(homeNewsPrefs.disabledFeedIds);
+    if (enabled) {
+      next.removeAll(feedIds);
+    } else {
+      next.addAll(feedIds);
+    }
+    if (next.length == homeNewsPrefs.disabledFeedIds.length &&
+        next.containsAll(homeNewsPrefs.disabledFeedIds)) {
+      return;
+    }
+    homeNewsPrefs = homeNewsPrefs.copyWith(disabledFeedIds: next);
+    notifySession();
+    await _persistHomeNewsPrefs();
+    unawaited(HomeNewsService.clearCache());
+  }
+
+  Future<bool> addHomeNewsCustomFeed({
+    required String name,
+    required String url,
+  }) async {
+    final cleanName = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleanName.isEmpty || !isPlausibleFeedUrl(url)) return false;
+    final feed = HomeNewsCustomFeed.create(source: cleanName, url: url);
+    final exists = homeNewsPrefs.customFeeds.any(
+      (e) =>
+          e.url.toLowerCase() == feed.url.toLowerCase() ||
+          e.source.toLowerCase() == feed.source.toLowerCase(),
+    );
+    if (exists) return false;
+    homeNewsPrefs = homeNewsPrefs.copyWith(
+      customFeeds: [...homeNewsPrefs.customFeeds, feed],
+    );
+    notifySession();
+    await _persistHomeNewsPrefs();
+    unawaited(HomeNewsService.clearCache());
+    return true;
+  }
+
+  Future<void> removeHomeNewsCustomFeed(String feedId) async {
+    final next = homeNewsPrefs.customFeeds
+        .where((e) => e.id != feedId)
+        .toList(growable: false);
+    if (next.length == homeNewsPrefs.customFeeds.length) return;
+    homeNewsPrefs = homeNewsPrefs.copyWith(customFeeds: next);
+    notifySession();
+    await _persistHomeNewsPrefs();
+    unawaited(HomeNewsService.clearCache());
   }
 
   Future<void> setMessageEntranceStyle(MessageEntranceStyle value) async {
@@ -7350,9 +7364,8 @@ Examples:
           }
         }
         if (isMuted || !notificationsEnabled) return;
-        // On phones FCM owns the OS toast while the app is backgrounded —
-        // the WS toast is the foreground heads-up only (plus web/desktop).
-        if (_isMobilePlatform && !mobileAppInForeground) return;
+        // Phones: still post when backgrounded — HyperOS often swallows the
+        // FCM banner while the process is alive, so WS is the reliable path.
         if (shouldSuppressMobileNotification(
           'msg:${event['messageId'] ?? chatId}',
         )) {

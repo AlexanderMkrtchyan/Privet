@@ -98,7 +98,8 @@ async function mintAccessToken() {
 
 async function sendV1(sa, token, { title, body, data = {}, isCall }) {
   const projectId = sa.project_id;
-  const channelId = isCall ? 'privet_calls' : 'privet_messages';
+  // privet_messages_v3: MediaStore tone (v1/v2 stuck on phone default on HyperOS).
+  const channelId = isCall ? 'privet_calls' : 'privet_messages_v3';
   const tag = data.tag || (isCall ? `call:${data.callId}` : data.conversationId);
 
   const message = {
@@ -167,7 +168,7 @@ async function sendV1(sa, token, { title, body, data = {}, isCall }) {
 async function sendLegacy(token, { title, body, data = {}, isCall }) {
   const key = process.env.PRIVET_FCM_SERVER_KEY || '';
   if (!key) return { skipped: 'no_fcm_key' };
-  const channelId = isCall ? 'privet_calls' : 'privet_messages';
+  const channelId = isCall ? 'privet_calls' : 'privet_messages_v3';
   const tag = data.tag || (isCall ? `call:${data.callId}` : data.conversationId);
   const res = await fetch(FCM_SEND_LEGACY, {
     method: 'POST',
@@ -187,8 +188,9 @@ async function sendLegacy(token, { title, body, data = {}, isCall }) {
             notification: {
               title: String(title || 'Privet').slice(0, 100),
               body: String(body || '').slice(0, 200),
-              // Channel owns Privet ding; avoid phone-default double/alien tone.
-              sound: 'privet_message',
+              // Omit sound: there is no res/raw/privet_message, and a missing
+              // name makes FCM/OEM bake the phone default into the channel.
+              // Channel (res/raw/msg_*) owns the Privet ding on Android 8+.
               icon: 'ic_stat_privet',
               android_channel_id: channelId,
               ...(tag ? { tag } : {}),

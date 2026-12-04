@@ -6,9 +6,9 @@ import android.content.Intent
 import com.google.firebase.messaging.RemoteMessage
 
 /**
- * Same C2DM broadcast Flutter's messaging plugin listens to. When the phone
- * is unlocked and Privet is not the visible app, that plugin treats the
- * process as foreground and never posts a banner. Show it here.
+ * Same C2DM broadcast Flutter's messaging plugin listens to. While the
+ * process is alive, FCM/Flutter often skip the OS banner — post ours when
+ * the activity is not visible (minimized, other app, lock screen).
  */
 class MessagePushReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -19,6 +19,6 @@ class MessagePushReceiver : BroadcastReceiver() {
         } catch (_: Exception) {
             return
         }
-        MessageNotifier.showIfSwallowed(context, message)
+        MessageNotifier.showIfUiHidden(context, message)
     }
 }

@@ -5,7 +5,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../state.dart';
 import '../theme.dart';
-import '../util/city_fun_fact.dart';
 import '../util/home_news.dart';
 
 /// Fixed bottom "For you" news band on the desktop weather home.
@@ -25,61 +24,23 @@ class HomeNewsDock extends StatefulWidget {
 
 class _HomeNewsDockState extends State<HomeNewsDock> {
   List<HomeNewsItem> _items = const [];
-  CityFunFact? _cityFact;
   bool _loading = true;
   String? _error;
   int _gen = 0;
-  String? _lastCityKey;
   final _addTagCtrl = TextEditingController();
 
-  int get _newsLimit {
-    final total = widget.twoRows ? 8 : 4;
-    final reserveCity = !widget.state.cityFactDismissedThisSession;
-    return reserveCity ? total - 1 : total;
-  }
-
-  int get _citySlotIndex => (widget.twoRows ? 8 : 4) - 1;
-
-  bool get _showCityFact =>
-      !widget.state.cityFactDismissedThisSession && _cityFact != null;
+  int get _newsLimit => widget.twoRows ? 8 : 4;
 
   @override
   void initState() {
     super.initState();
-    widget.state.addListener(_onStateChanged);
     unawaited(_load());
   }
 
   @override
   void dispose() {
-    widget.state.removeListener(_onStateChanged);
     _addTagCtrl.dispose();
     super.dispose();
-  }
-
-  void _onStateChanged() {
-    if (!mounted) return;
-    final place = widget.state.weatherPlace;
-    final key =
-        place == null ? null : '${place.name}|${place.country ?? ''}';
-    if (key != null &&
-        key != _lastCityKey &&
-        !widget.state.cityFactDismissedThisSession) {
-      _lastCityKey = key;
-      unawaited(_reloadCityFact());
-    }
-  }
-
-  Future<void> _reloadCityFact() async {
-    final place = widget.state.weatherPlace;
-    if (place == null || place.name.trim().isEmpty) return;
-    final fact = await CityFunFactService.load(
-      city: place.name,
-      country: place.country,
-    );
-    if (!mounted || widget.state.cityFactDismissedThisSession) return;
-    setState(() => _cityFact = fact);
-    if (_items.length < _newsLimit) unawaited(_topUp());
   }
 
   @override
@@ -103,7 +64,7 @@ class _HomeNewsDockState extends State<HomeNewsDock> {
     });
     try {
       final prefs = widget.state.homeNewsPrefs;
-      final storiesFut = HomeNewsService.loadStories(
+      final items = await HomeNewsService.loadStories(
         prefs: prefs,
         limit: _newsLimit,
         forceRefresh: forceRefresh,
@@ -112,28 +73,11 @@ class _HomeNewsDockState extends State<HomeNewsDock> {
         cityName: place?.name,
         country: place?.country,
       );
-      final cityFut = (!widget.state.cityFactDismissedThisSession &&
-              place != null &&
-              place.name.trim().isNotEmpty)
-          ? CityFunFactService.load(
-              city: place.name,
-              country: place.country,
-            )
-          : Future<CityFunFact?>.value(null);
-
-      final items = await storiesFut;
-      final cityFact = await cityFut;
       if (!mounted || gen != _gen) return;
-      final placeKey =
-          place == null ? null : '${place.name}|${place.country ?? ''}';
-      if (placeKey != null) _lastCityKey = placeKey;
       setState(() {
         _items = items;
-        _cityFact = cityFact ?? _cityFact;
         _loading = false;
-        _error = items.isEmpty && cityFact == null
-            ? 'No stories right now'
-            : null;
+        _error = items.isEmpty ? 'No stories right now' : null;
       });
       if (items.isEmpty) return;
       final enriched = await HomeNewsService.enrichImages(items);
@@ -204,20 +148,6 @@ class _HomeNewsDockState extends State<HomeNewsDock> {
     unawaited(_topUp());
   }
 
-  void _dismissCityFact() {
-    widget.state.dismissCityFactForSession();
-    setState(() {});
-    unawaited(_topUp());
-  }
-
-  Future<void> _openCityFact() async {
-    final fact = _cityFact;
-    if (fact == null) return;
-    final uri = Uri.tryParse(fact.pageUrl);
-    if (uri == null) return;
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
   Future<void> _topUp() async {
     if (_items.length >= _newsLimit) return;
     final prefs = widget.state.homeNewsPrefs;
@@ -244,6 +174,15 @@ class _HomeNewsDockState extends State<HomeNewsDock> {
     setState(
       () => _items = [..._items, ...extras].take(_newsLimit).toList(),
     );
+  }
+
+  Future<void> _openSourcesSettings() async {
+    final changed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => _NewsSourcesDialog(state: widget.state),
+    );
+    if (!mounted || changed != true) return;
+    await _load(forceRefresh: true);
   }
 
   Future<void> _promptAddTag() async {
@@ -316,13 +255,6 @@ class _HomeNewsDockState extends State<HomeNewsDock> {
   }
 
   Widget _tileAt(int index) {
-    if (_showCityFact && index == _citySlotIndex) {
-      return _CityFactCard(
-        fact: _cityFact!,
-        onOpen: () => unawaited(_openCityFact()),
-        onDismiss: _dismissCityFact,
-      );
-    }
     if (index < 0 || index >= _items.length) {
       return const SizedBox.shrink();
     }
@@ -341,7 +273,7 @@ class _HomeNewsDockState extends State<HomeNewsDock> {
   @override
   Widget build(BuildContext context) {
     final rows = widget.twoRows ? 2 : 1;
-    final empty = _items.isEmpty && !_showCityFact;
+    final empty = _items.isEmpty;
     final prefs = widget.state.homeNewsPrefs;
     final selectedId = prefs.selectedTagId;
     final forYouSelected = selectedId == null || selectedId == 'forYou';
@@ -382,6 +314,19 @@ class _HomeNewsDockState extends State<HomeNewsDock> {
                           onTap: () => unawaited(_promptAddTag()),
                         ),
                       ],
+                    ),
+                  ),
+                ),
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: IconButton(
+                    tooltip: 'News sources',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => unawaited(_openSourcesSettings()),
+                    icon: Icon(
+                      Icons.tune_rounded,
+                      size: 18,
+                      color: PrivetTheme.mist,
                     ),
                   ),
                 ),
@@ -588,103 +533,6 @@ class _SkeletonCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: PrivetTheme.panelElevated,
         borderRadius: BorderRadius.circular(12),
-      ),
-    );
-  }
-}
-
-class _CityFactCard extends StatefulWidget {
-  const _CityFactCard({
-    required this.fact,
-    required this.onOpen,
-    required this.onDismiss,
-  });
-
-  final CityFunFact fact;
-  final VoidCallback onOpen;
-  final VoidCallback onDismiss;
-
-  @override
-  State<_CityFactCard> createState() => _CityFactCardState();
-}
-
-class _CityFactCardState extends State<_CityFactCard> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(12);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      cursor: SystemMouseCursors.click,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
-        transform: Matrix4.translationValues(0, _hover ? -2 : 0, 0),
-        decoration: BoxDecoration(
-          color: PrivetTheme.panelElevated,
-          borderRadius: radius,
-          border: Border.all(
-            color: _hover
-                ? PrivetTheme.signal.withValues(alpha: 0.45)
-                : PrivetTheme.signal.withValues(alpha: 0.22),
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.onOpen,
-            mouseCursor: SystemMouseCursors.click,
-            child: Stack(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 10, 28, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Did you know?',
-                        style: TextStyle(
-                          color: PrivetTheme.signal,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          height: 1.1,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Expanded(
-                        child: Text(
-                          widget.fact.fact,
-                          maxLines: 8,
-                          softWrap: true,
-                          overflow: TextOverflow.fade,
-                          style: TextStyle(
-                            color: PrivetTheme.paper,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            height: 1.28,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Positioned(
-                  top: 4,
-                  right: 4,
-                  child: _MiniAction(
-                    tooltip: 'Hide until next launch',
-                    icon: Icons.close_rounded,
-                    emphasized: true,
-                    onTap: widget.onDismiss,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -1001,6 +849,337 @@ class _CardImage extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _NewsSourcesDialog extends StatefulWidget {
+  const _NewsSourcesDialog({required this.state});
+
+  final PrivetState state;
+
+  @override
+  State<_NewsSourcesDialog> createState() => _NewsSourcesDialogState();
+}
+
+class _NewsSourcesDialogState extends State<_NewsSourcesDialog> {
+  final _siteCtrl = TextEditingController();
+  bool _busy = false;
+  bool _discovering = false;
+  bool _changed = false;
+  String? _statusError;
+  String? _statusOk;
+  HomeNewsDiscoveryResult? _discovery;
+  String? _addingUrl;
+
+  List<HomeNewsOutlet> get _outlets => homeNewsBuiltInOutlets();
+
+  @override
+  void dispose() {
+    _siteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggleOutlet(HomeNewsOutlet outlet, bool enabled) async {
+    setState(() => _busy = true);
+    await widget.state.setHomeNewsOutletEnabled(
+      feedIds: outlet.feedIds,
+      enabled: enabled,
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _changed = true;
+    });
+  }
+
+  Future<void> _discover() async {
+    final query = _siteCtrl.text.trim();
+    setState(() {
+      _discovering = true;
+      _statusError = null;
+      _statusOk = null;
+      _discovery = null;
+    });
+    final result = await HomeNewsFeedDiscovery.discover(query);
+    if (!mounted) return;
+    setState(() {
+      _discovering = false;
+      _discovery = result;
+      if (result.canUse) {
+        _statusOk =
+            'Found ${result.feeds.length} feed${result.feeds.length == 1 ? '' : 's'} — this site can be used';
+        _statusError = null;
+      } else {
+        _statusOk = null;
+        _statusError = result.error ??
+            'No RSS / Atom feed on this site — cannot add it';
+      }
+    });
+  }
+
+  Future<void> _addDiscovered(HomeNewsDiscoveredFeed feed) async {
+    final name = (feed.title.trim().isEmpty)
+        ? (Uri.tryParse(feed.url)?.host ?? 'Feed')
+        : feed.title.trim();
+    setState(() {
+      _busy = true;
+      _addingUrl = feed.url;
+      _statusError = null;
+    });
+    final ok = await widget.state.addHomeNewsCustomFeed(
+      name: name,
+      url: feed.url,
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _addingUrl = null;
+      if (ok) {
+        _changed = true;
+        _statusOk = 'Added “$name”';
+      } else {
+        _statusError = 'Already added, or the feed URL is invalid';
+      }
+    });
+  }
+
+  Future<void> _removeCustom(String id) async {
+    setState(() => _busy = true);
+    await widget.state.removeHomeNewsCustomFeed(id);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _changed = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = widget.state.homeNewsPrefs;
+    final custom = prefs.customFeeds;
+    final discovered = _discovery?.feeds ?? const <HomeNewsDiscoveredFeed>[];
+    return AlertDialog(
+      backgroundColor: PrivetTheme.panelElevated,
+      title: Text(
+        'News sources',
+        style: TextStyle(color: PrivetTheme.paper),
+      ),
+      content: SizedBox(
+        width: 460,
+        height: 520,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Disable built-in outlets, or paste a website — Privet will look for RSS/Atom.',
+              style: TextStyle(color: PrivetTheme.mist, fontSize: 12.5),
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: ListView(
+                children: [
+                  Text(
+                    'Add a website',
+                    style: TextStyle(
+                      color: PrivetTheme.paper,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _siteCtrl,
+                    enabled: !_busy && !_discovering,
+                    decoration: const InputDecoration(
+                      labelText: 'Website',
+                      hintText: 'news.am  or  https://news.am/ru',
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => unawaited(_discover()),
+                    onChanged: (_) {
+                      if (_statusError != null ||
+                          _statusOk != null ||
+                          _discovery != null) {
+                        setState(() {
+                          _statusError = null;
+                          _statusOk = null;
+                          _discovery = null;
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.tonalIcon(
+                      onPressed: (_busy || _discovering)
+                          ? null
+                          : () => unawaited(_discover()),
+                      icon: _discovering
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.search_rounded, size: 18),
+                      label: Text(
+                        _discovering ? 'Looking for RSS…' : 'Find RSS',
+                      ),
+                    ),
+                  ),
+                  if (_statusOk != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _statusOk!,
+                      style: TextStyle(
+                        color: PrivetTheme.signal,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                  if (_statusError != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _statusError!,
+                      style: TextStyle(
+                        color: Colors.redAccent.shade100,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                  if (discovered.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final feed in discovered)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          feed.title,
+                          style: TextStyle(
+                            color: PrivetTheme.paper,
+                            fontSize: 13,
+                          ),
+                        ),
+                        subtitle: Text(
+                          feed.itemCount > 0
+                              ? '${feed.url}  ·  ${feed.itemCount} items'
+                              : feed.url,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: PrivetTheme.mist,
+                            fontSize: 11,
+                          ),
+                        ),
+                        trailing: TextButton(
+                          onPressed: (_busy || _discovering)
+                              ? null
+                              : () => unawaited(_addDiscovered(feed)),
+                          child: _addingUrl == feed.url
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Text('Add'),
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 16),
+                  Text(
+                    'Your feeds',
+                    style: TextStyle(
+                      color: PrivetTheme.paper,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  if (custom.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'None yet.',
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  for (final feed in custom)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        feed.source,
+                        style: TextStyle(
+                          color: PrivetTheme.paper,
+                          fontSize: 13,
+                        ),
+                      ),
+                      subtitle: Text(
+                        feed.url,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: PrivetTheme.mist,
+                          fontSize: 11,
+                        ),
+                      ),
+                      trailing: IconButton(
+                        tooltip: 'Remove',
+                        onPressed: _busy
+                            ? null
+                            : () => unawaited(_removeCustom(feed.id)),
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: PrivetTheme.mist,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Built-in',
+                    style: TextStyle(
+                      color: PrivetTheme.paper,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final outlet in _outlets)
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        outlet.source,
+                        style: TextStyle(
+                          color: PrivetTheme.paper,
+                          fontSize: 13,
+                        ),
+                      ),
+                      value: prefs.isOutletEnabled(outlet),
+                      onChanged: _busy
+                          ? null
+                          : (v) => unawaited(_toggleOutlet(outlet, v)),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, _changed),
+          child: const Text('Done'),
+        ),
+      ],
     );
   }
 }

@@ -89,7 +89,7 @@
             android:value="2" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="privet_messages" />
+            android:value="privet_messages_v3" />
         <service
             android:name=".ScreenCaptureService"
             android:enabled="true"

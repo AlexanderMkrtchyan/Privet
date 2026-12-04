@@ -118,6 +118,404 @@ class HomeNewsFeed {
   final HomeNewsTopic topic;
 }
 
+/// User-added RSS/Atom outlet (persisted in [HomeNewsPrefs]).
+class HomeNewsCustomFeed {
+  const HomeNewsCustomFeed({
+    required this.id,
+    required this.url,
+    required this.source,
+    this.topic = HomeNewsTopic.discoveries,
+  });
+
+  final String id;
+  final String url;
+  final String source;
+  final HomeNewsTopic topic;
+
+  HomeNewsFeed toFeed() => HomeNewsFeed(
+        id: id,
+        url: url,
+        source: source,
+        topic: topic,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'url': url,
+        'source': source,
+        'topic': topic.name,
+      };
+
+  static HomeNewsCustomFeed? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final id = '${raw['id'] ?? ''}'.trim();
+    final url = '${raw['url'] ?? ''}'.trim();
+    final source = '${raw['source'] ?? ''}'.trim();
+    if (id.isEmpty || url.isEmpty || source.isEmpty) return null;
+    final topicName = '${raw['topic'] ?? ''}'.trim();
+    final topic = HomeNewsTopic.values.firstWhere(
+      (t) => t.name == topicName,
+      orElse: () => HomeNewsTopic.discoveries,
+    );
+    return HomeNewsCustomFeed(
+      id: id,
+      url: url,
+      source: source,
+      topic: topic,
+    );
+  }
+
+  static HomeNewsCustomFeed create({
+    required String source,
+    required String url,
+    HomeNewsTopic topic = HomeNewsTopic.discoveries,
+  }) {
+    final cleanName = source.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final slug = cleanName
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    return HomeNewsCustomFeed(
+      id: 'customfeed:${slug.isEmpty ? 'feed' : slug}-$stamp',
+      url: normalizeFeedUrl(url),
+      source: cleanName,
+      topic: topic,
+    );
+  }
+}
+
+/// Accept `example.com/rss` → `https://example.com/rss`.
+String normalizeFeedUrl(String raw) {
+  var s = raw.trim();
+  if (s.isEmpty) return s;
+  if (!RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:').hasMatch(s)) {
+    s = 'https://$s';
+  }
+  return s;
+}
+
+bool isPlausibleFeedUrl(String raw) {
+  final uri = Uri.tryParse(normalizeFeedUrl(raw));
+  if (uri == null) return false;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+  if (uri.host.trim().isEmpty) return false;
+  return true;
+}
+
+class HomeNewsDiscoveredFeed {
+  const HomeNewsDiscoveredFeed({
+    required this.url,
+    required this.title,
+    this.itemCount = 0,
+  });
+
+  final String url;
+  final String title;
+  final int itemCount;
+}
+
+class HomeNewsDiscoveryResult {
+  const HomeNewsDiscoveryResult({
+    required this.query,
+    required this.siteUrl,
+    this.siteTitle,
+    this.feeds = const [],
+    this.error,
+  });
+
+  final String query;
+  final String siteUrl;
+  final String? siteTitle;
+  final List<HomeNewsDiscoveredFeed> feeds;
+  final String? error;
+
+  bool get canUse => feeds.isNotEmpty;
+}
+
+/// Find RSS/Atom feeds from a website name or homepage URL.
+class HomeNewsFeedDiscovery {
+  HomeNewsFeedDiscovery._();
+
+  static const _ua =
+      'PrivetHomeNews/1.0 (+https://messenger.banderdog.com)';
+
+  static Future<HomeNewsDiscoveryResult> discover(String rawInput) async {
+    final query = rawInput.trim();
+    if (query.isEmpty) {
+      return const HomeNewsDiscoveryResult(
+        query: '',
+        siteUrl: '',
+        error: 'Enter a website like news.am',
+      );
+    }
+    final siteUri = _siteUriFromInput(query);
+    if (siteUri == null) {
+      return HomeNewsDiscoveryResult(
+        query: query,
+        siteUrl: '',
+        error: 'That does not look like a website address',
+      );
+    }
+
+    // Direct feed URL pasted by the user (or a path that already is a feed).
+    final direct = await _probeFeed(siteUri);
+    if (direct != null) {
+      return HomeNewsDiscoveryResult(
+        query: query,
+        siteUrl: siteUri.origin,
+        siteTitle: direct.title,
+        feeds: [direct],
+      );
+    }
+
+    String? siteTitle;
+    final candidates = <String>{};
+    try {
+      final page = await http
+          .get(
+            siteUri,
+            headers: const {
+              'User-Agent': _ua,
+              'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+            },
+          )
+          .timeout(const Duration(seconds: 12));
+      if (page.statusCode >= 200 && page.statusCode < 400) {
+        final body = page.body;
+        siteTitle = _pageTitle(body) ?? siteTitle;
+        for (final href in _extractFeedHrefs(body, siteUri)) {
+          candidates.add(href);
+        }
+      }
+    } catch (_) {
+      // Still try common paths below.
+    }
+
+    for (final path in _commonFeedPaths(siteUri)) {
+      candidates.add(siteUri.replace(path: path, query: '').toString());
+    }
+
+    if (candidates.isEmpty) {
+      return HomeNewsDiscoveryResult(
+        query: query,
+        siteUrl: siteUri.toString(),
+        siteTitle: siteTitle,
+        error: 'Could not reach the site or find an RSS link',
+      );
+    }
+
+    final found = <HomeNewsDiscoveredFeed>[];
+    final seen = <String>{};
+    final probes = await Future.wait(
+      candidates.map((url) async {
+        final uri = Uri.tryParse(url);
+        if (uri == null) return null;
+        return _probeFeed(uri);
+      }),
+    );
+    for (final feed in probes) {
+      if (feed == null) continue;
+      final key = feed.url.toLowerCase();
+      if (!seen.add(key)) continue;
+      found.add(feed);
+    }
+    found.sort((a, b) => b.itemCount.compareTo(a.itemCount));
+
+    if (found.isEmpty) {
+      return HomeNewsDiscoveryResult(
+        query: query,
+        siteUrl: siteUri.toString(),
+        siteTitle: siteTitle,
+        error: 'No RSS / Atom feed on this site — cannot add it',
+      );
+    }
+    return HomeNewsDiscoveryResult(
+      query: query,
+      siteUrl: siteUri.toString(),
+      siteTitle: siteTitle,
+      feeds: found,
+    );
+  }
+
+  static Uri? _siteUriFromInput(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return null;
+    // Bare words without a dot are not websites ("vox").
+    if (!s.contains('.') && !s.contains('/') && !s.contains(':')) {
+      return null;
+    }
+    s = normalizeFeedUrl(s);
+    final uri = Uri.tryParse(s);
+    if (uri == null || uri.host.isEmpty) return null;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+    return uri;
+  }
+
+  static bool _pathLooksLikeFeed(String path) {
+    final p = path.toLowerCase();
+    return p.contains('rss') ||
+        p.contains('atom') ||
+        p.endsWith('.xml') ||
+        p.contains('/feed');
+  }
+
+  static List<String> _commonFeedPaths(Uri site) {
+    final paths = <String>{
+      '/rss',
+      '/rss.xml',
+      '/feed',
+      '/feed.xml',
+      '/atom.xml',
+      '/index.xml',
+      '/feeds/posts/default',
+      '/rss/index.xml',
+    };
+    final segs = site.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segs.isNotEmpty) {
+      final first = segs.first;
+      // Language or section roots: /ru → /ru/rss
+      if (first.length <= 5) {
+        paths.add('/$first/rss');
+        paths.add('/$first/feed');
+        paths.add('/$first/atom.xml');
+      }
+    }
+    return paths.toList();
+  }
+
+  static Iterable<String> _extractFeedHrefs(String html, Uri base) sync* {
+    final doc = html_parser.parse(html);
+    for (final link in doc.querySelectorAll('link')) {
+      final rel = (link.attributes['rel'] ?? '').toLowerCase();
+      final type = (link.attributes['type'] ?? '').toLowerCase();
+      final href = (link.attributes['href'] ?? '').trim();
+      if (href.isEmpty) continue;
+      final feedType = type.contains('rss') ||
+          type.contains('atom') ||
+          type.contains('xml');
+      final feedRel = rel.contains('alternate') ||
+          rel.contains('feed') ||
+          rel.contains('rss');
+      if (feedType || (feedRel && _pathLooksLikeFeed(href))) {
+        final abs = base.resolve(href).toString();
+        if (isPlausibleFeedUrl(abs)) yield abs;
+      }
+    }
+    for (final a in doc.querySelectorAll('a[href]')) {
+      final href = (a.attributes['href'] ?? '').trim();
+      if (href.isEmpty) continue;
+      final text = a.text.trim().toLowerCase();
+      final hay = '$href $text';
+      if (!RegExp(r'rss|atom|/feed', caseSensitive: false).hasMatch(hay)) {
+        continue;
+      }
+      final abs = base.resolve(href).toString();
+      if (isPlausibleFeedUrl(abs)) yield abs;
+    }
+  }
+
+  static String? _pageTitle(String html) {
+    final doc = html_parser.parse(html);
+    final t = doc.querySelector('title')?.text.trim();
+    if (t == null || t.isEmpty) return null;
+    return t.replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  static Future<HomeNewsDiscoveredFeed?> _probeFeed(Uri uri) async {
+    try {
+      final res = await http
+          .get(
+            uri,
+            headers: const {
+              'User-Agent': _ua,
+              'Accept':
+                  'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+            },
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode < 200 || res.statusCode >= 400) return null;
+      final body = res.body;
+      if (!_looksLikeFeedXml(body)) return null;
+      final items = HomeNewsService.parseFeedXml(
+        body,
+        source: 'probe',
+        topic: HomeNewsTopic.discoveries,
+      );
+      // Accept even empty-but-valid channel shells if XML clearly is a feed.
+      final title = _feedTitle(body) ?? uri.host;
+      return HomeNewsDiscoveredFeed(
+        url: uri.toString(),
+        title: title,
+        itemCount: items.length,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _looksLikeFeedXml(String body) {
+    final head = body.length > 4000 ? body.substring(0, 4000) : body;
+    final lower = head.toLowerCase();
+    return lower.contains('<rss') ||
+        lower.contains('<feed') ||
+        lower.contains('<rdf:rdf') ||
+        (lower.contains('<channel') && lower.contains('<item'));
+  }
+
+  static String? _feedTitle(String xml) {
+    final channel = RegExp(
+      r'<channel[^>]*>[\s\S]*?<title[^>]*>([\s\S]*?)</title>',
+      caseSensitive: false,
+    ).firstMatch(xml);
+    final atom = RegExp(
+      r'<feed[^>]*>[\s\S]*?<title[^>]*>([\s\S]*?)</title>',
+      caseSensitive: false,
+    ).firstMatch(xml);
+    final raw = (channel ?? atom)?.group(1);
+    if (raw == null) return null;
+    final cleaned = raw
+        .replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '')
+        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .trim();
+    if (cleaned.isEmpty) return null;
+    return cleaned.replaceAll(RegExp(r'\s+'), ' ');
+  }
+}
+
+/// Built-in outlets for the sources settings UI (unique [HomeNewsFeed.source]).
+class HomeNewsOutlet {
+  const HomeNewsOutlet({
+    required this.source,
+    required this.feedIds,
+  });
+
+  final String source;
+  final List<String> feedIds;
+}
+
+List<HomeNewsOutlet> homeNewsBuiltInOutlets({String? languageCode}) {
+  final lang = languageCode ??
+      PlatformDispatcher.instance.locale.languageCode.toLowerCase();
+  final order = <String>[];
+  final ids = <String, List<String>>{};
+  for (final feed in homeNewsFeedsForLocale(lang)) {
+    if (!ids.containsKey(feed.source)) {
+      order.add(feed.source);
+      ids[feed.source] = <String>[];
+    }
+    ids[feed.source]!.add(feed.id);
+  }
+  return [
+    for (final source in order)
+      HomeNewsOutlet(source: source, feedIds: ids[source]!),
+  ];
+}
+
 const List<HomeNewsFeed> kDefaultHomeNewsFeeds = [
   HomeNewsFeed(
     id: 'verge_ai',
@@ -404,6 +802,8 @@ class HomeNewsPrefs {
     Map<String, String>? customTagLabels,
     this.selectedTagId,
     this.localNewsEnabled = true,
+    Set<String>? disabledFeedIds,
+    List<HomeNewsCustomFeed>? customFeeds,
   })  : sourceWeights = sourceWeights ?? {},
         keywordWeights = keywordWeights ?? {},
         topicWeights = topicWeights ??
@@ -414,7 +814,9 @@ class HomeNewsPrefs {
         likedIds = likedIds ?? {},
         activeTagIds = activeTagIds ??
             List<String>.from(HomeNewsTag.defaultActiveIds),
-        customTagLabels = customTagLabels ?? {};
+        customTagLabels = customTagLabels ?? {},
+        disabledFeedIds = disabledFeedIds ?? {},
+        customFeeds = customFeeds ?? const [];
 
   final Map<String, double> sourceWeights;
   final Map<String, double> keywordWeights;
@@ -434,6 +836,12 @@ class HomeNewsPrefs {
   /// When true, pull a Google News RSS slice for the weather city.
   final bool localNewsEnabled;
 
+  /// Built-in [HomeNewsFeed.id] values the user turned off.
+  final Set<String> disabledFeedIds;
+
+  /// User-added RSS/Atom outlets.
+  final List<HomeNewsCustomFeed> customFeeds;
+
   List<HomeNewsTag> get activeTags => [
         for (final id in activeTagIds)
           HomeNewsTag.resolve(id, label: customTagLabels[id]),
@@ -445,6 +853,26 @@ class HomeNewsPrefs {
     return HomeNewsTag.resolve(id, label: customTagLabels[id]);
   }
 
+  bool isOutletEnabled(HomeNewsOutlet outlet) =>
+      outlet.feedIds.every((id) => !disabledFeedIds.contains(id));
+
+  /// Lowercase source labels for disabled built-in outlets.
+  Set<String> disabledSourceKeys({String? languageCode}) {
+    final keys = <String>{};
+    final lang = languageCode ??
+        PlatformDispatcher.instance.locale.languageCode.toLowerCase();
+    for (final feed in homeNewsFeedsForLocale(lang)) {
+      if (disabledFeedIds.contains(feed.id)) {
+        keys.add(feed.source.toLowerCase());
+      }
+    }
+    return keys;
+  }
+
+  Set<String> get customSourceKeys => {
+        for (final feed in customFeeds) feed.source.toLowerCase(),
+      };
+
   HomeNewsPrefs copy() => HomeNewsPrefs(
         sourceWeights: Map<String, double>.from(sourceWeights),
         keywordWeights: Map<String, double>.from(keywordWeights),
@@ -455,7 +883,42 @@ class HomeNewsPrefs {
         customTagLabels: Map<String, String>.from(customTagLabels),
         selectedTagId: selectedTagId,
         localNewsEnabled: localNewsEnabled,
+        disabledFeedIds: Set<String>.from(disabledFeedIds),
+        customFeeds: List<HomeNewsCustomFeed>.from(customFeeds),
       );
+
+  HomeNewsPrefs copyWith({
+    Map<String, double>? sourceWeights,
+    Map<String, double>? keywordWeights,
+    Map<String, double>? topicWeights,
+    Set<String>? dismissedIds,
+    Set<String>? likedIds,
+    List<String>? activeTagIds,
+    Map<String, String>? customTagLabels,
+    Object? selectedTagId = _copyWithKeep,
+    bool? localNewsEnabled,
+    Set<String>? disabledFeedIds,
+    List<HomeNewsCustomFeed>? customFeeds,
+  }) {
+    return HomeNewsPrefs(
+      sourceWeights: sourceWeights ?? Map<String, double>.from(this.sourceWeights),
+      keywordWeights:
+          keywordWeights ?? Map<String, double>.from(this.keywordWeights),
+      topicWeights: topicWeights ?? Map<String, double>.from(this.topicWeights),
+      dismissedIds: dismissedIds ?? Set<String>.from(this.dismissedIds),
+      likedIds: likedIds ?? Set<String>.from(this.likedIds),
+      activeTagIds: activeTagIds ?? List<String>.from(this.activeTagIds),
+      customTagLabels:
+          customTagLabels ?? Map<String, String>.from(this.customTagLabels),
+      selectedTagId: identical(selectedTagId, _copyWithKeep)
+          ? this.selectedTagId
+          : selectedTagId as String?,
+      localNewsEnabled: localNewsEnabled ?? this.localNewsEnabled,
+      disabledFeedIds:
+          disabledFeedIds ?? Set<String>.from(this.disabledFeedIds),
+      customFeeds: customFeeds ?? List<HomeNewsCustomFeed>.from(this.customFeeds),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'sourceWeights': sourceWeights,
@@ -467,6 +930,8 @@ class HomeNewsPrefs {
         'customTagLabels': customTagLabels,
         'selectedTagId': selectedTagId,
         'localNewsEnabled': localNewsEnabled,
+        'disabledFeedIds': disabledFeedIds.toList(),
+        'customFeeds': customFeeds.map((e) => e.toJson()).toList(),
       };
 
   static HomeNewsPrefs fromJson(String? raw) {
@@ -499,6 +964,14 @@ class HomeNewsPrefs {
           if (key.isNotEmpty && label.isNotEmpty) custom[key] = label;
         });
       }
+      final customFeeds = <HomeNewsCustomFeed>[];
+      final rawFeeds = map['customFeeds'];
+      if (rawFeeds is List) {
+        for (final entry in rawFeeds) {
+          final feed = HomeNewsCustomFeed.fromJson(entry);
+          if (feed != null) customFeeds.add(feed);
+        }
+      }
       return HomeNewsPrefs(
         sourceWeights: _stringDoubleMap(map['sourceWeights']),
         keywordWeights: _stringDoubleMap(map['keywordWeights']),
@@ -519,6 +992,11 @@ class HomeNewsPrefs {
         customTagLabels: custom,
         selectedTagId: (map['selectedTagId'] as String?)?.trim(),
         localNewsEnabled: map['localNewsEnabled'] != false,
+        disabledFeedIds: ((map['disabledFeedIds'] as List?) ?? const [])
+            .map((e) => '$e')
+            .where((e) => e.isNotEmpty)
+            .toSet(),
+        customFeeds: customFeeds,
       );
     } catch (_) {
       return HomeNewsPrefs();
@@ -538,6 +1016,8 @@ class HomeNewsPrefs {
     return out;
   }
 }
+
+const Object _copyWithKeep = Object();
 
 class HomeNewsService {
   HomeNewsService._();
@@ -683,11 +1163,12 @@ class HomeNewsService {
     );
 
     pool = _filterByTags(pool, prefs);
+    pool = _dropDisabledSources(pool, prefs);
     if (selected?.id == 'mit') {
       pool = pool
           .where((e) => e.source.toLowerCase().contains('mit'))
           .toList();
-      if (pool.length < limit) {
+      if (pool.length < limit && !prefs.disabledFeedIds.contains('mit_ai')) {
         final mit = await _fetchFeed(
           kDefaultHomeNewsFeeds.firstWhere((f) => f.id == 'mit_ai'),
         );
@@ -806,12 +1287,13 @@ class HomeNewsService {
     }
     if (selected?.topic == HomeNewsTopic.cooking) {
       // Always refresh recipe channels for the active language.
-      return _fetchFeeds(homeNewsFeedsForLocale(_deviceLang)
-          .where((f) => f.topic == HomeNewsTopic.cooking));
+      return _dropDisabledSources(
+        await _fetchFeeds(_feedsForPrefs(prefs, topic: HomeNewsTopic.cooking)),
+        prefs,
+      );
     }
     if (selected?.topic != null && selected?.id != 'mit') {
-      final topicFeeds = homeNewsFeedsForLocale(_deviceLang)
-          .where((f) => f.topic == selected!.topic);
+      final topicFeeds = _feedsForPrefs(prefs, topic: selected!.topic);
       var items = await _fetchFeeds(topicFeeds);
       if (items.length < 12) {
         final q = _backupQueryForTag(selected);
@@ -828,11 +1310,23 @@ class HomeNewsService {
           items = byId.values.toList();
         }
       }
-      return items;
+      return _dropDisabledSources(items, prefs);
     }
 
     final cached = await _readCache(forceRefresh: forceRefresh);
-    var items = cached ?? await _fetchAll();
+    var items = cached ?? await _fetchAll(prefs);
+    items = _dropDisabledSources(items, prefs);
+    if (prefs.customFeeds.isNotEmpty) {
+      final customItems =
+          await _fetchFeeds(prefs.customFeeds.map((e) => e.toFeed()));
+      if (customItems.isNotEmpty) {
+        final byId = {for (final e in items) e.id: e};
+        for (final e in customItems) {
+          byId.putIfAbsent(e.id, () => e);
+        }
+        items = byId.values.toList();
+      }
+    }
     if (prefs.localNewsEnabled &&
         cityName != null &&
         cityName.trim().isNotEmpty) {
@@ -849,6 +1343,33 @@ class HomeNewsService {
       }
     }
     return items;
+  }
+
+  static List<HomeNewsFeed> _feedsForPrefs(
+    HomeNewsPrefs prefs, {
+    HomeNewsTopic? topic,
+  }) {
+    final builtIn = homeNewsFeedsForLocale(_deviceLang).where((f) {
+      if (prefs.disabledFeedIds.contains(f.id)) return false;
+      if (topic != null && f.topic != topic) return false;
+      return true;
+    });
+    final custom = prefs.customFeeds
+        .map((e) => e.toFeed())
+        .where((f) => topic == null || f.topic == topic);
+    return [...builtIn, ...custom];
+  }
+
+  static List<HomeNewsItem> _dropDisabledSources(
+    List<HomeNewsItem> items,
+    HomeNewsPrefs prefs,
+  ) {
+    if (prefs.disabledFeedIds.isEmpty) return items;
+    final blocked = prefs.disabledSourceKeys(languageCode: _deviceLang);
+    if (blocked.isEmpty) return items;
+    return items
+        .where((e) => !blocked.contains(e.source.toLowerCase()))
+        .toList();
   }
 
   static List<HomeNewsItem> _preferImages(List<HomeNewsItem> ranked, int limit) {
@@ -907,8 +1428,13 @@ class HomeNewsService {
     for (final tag in prefs.activeTags) {
       if (tag.topic != null) allowed.add(tag.topic!);
     }
+    final customSources = prefs.customSourceKeys;
     if (allowed.isEmpty) return items;
-    return items.where((e) => allowed.contains(e.topic)).toList();
+    return items.where((e) {
+      if (allowed.contains(e.topic)) return true;
+      // User-added RSS always eligible in “For you”.
+      return customSources.contains(e.source.toLowerCase());
+    }).toList();
   }
 
   static List<HomeNewsItem> rank(
@@ -1252,8 +1778,8 @@ class HomeNewsService {
     await prefs.setInt(_cacheAtKey, DateTime.now().millisecondsSinceEpoch);
   }
 
-  static Future<List<HomeNewsItem>> _fetchAll() async {
-    final items = await _fetchFeeds(homeNewsFeedsForLocale(_deviceLang));
+  static Future<List<HomeNewsItem>> _fetchAll(HomeNewsPrefs prefs) async {
+    final items = await _fetchFeeds(_feedsForPrefs(prefs));
     final trimmed = items.take(220).toList();
     if (trimmed.isNotEmpty) {
       await _writeCache(trimmed);

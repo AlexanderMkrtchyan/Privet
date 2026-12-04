@@ -12,7 +12,7 @@ bool _pluginReady = false;
 
 const _fsiChannel = MethodChannel('privet/notifications');
 
-/// Rebuild Android `privet_messages` channel so killed-app FCM uses [soundId].
+/// Rebuild Android `privet_messages_v3` channel so killed-app FCM uses [soundId].
 Future<void> syncAndroidMessageChannelSound(String soundId) async {
   if (kIsWeb) return;
   try {
@@ -89,13 +89,13 @@ Future<void> initMobileNotificationPlugin({
   // Flutter create is a no-op if the channel already exists.
   await androidPlugin?.createNotificationChannel(
     AndroidNotificationChannel(
-      'privet_messages',
+      'privet_messages_v3',
       'Messages',
       description: 'New chat messages',
       importance: Importance.high,
-      sound: RawResourceAndroidNotificationSound(
-        messageSoundAndroidRaw(defaultMessageSoundId),
-      ),
+      // Native MessageNotifier owns the MediaStore tone. Omit sound here so
+      // Flutter cannot recreate the channel with a resource URI.
+      playSound: true,
     ),
   );
   await androidPlugin?.createNotificationChannel(
@@ -262,7 +262,7 @@ Future<void> showMobileNotification({
     body.isEmpty ? ' ' : body,
     NotificationDetails(
       android: AndroidNotificationDetails(
-        isCall ? 'privet_calls' : 'privet_messages',
+        isCall ? 'privet_calls' : 'privet_messages_v3',
         isCall ? 'Calls' : 'Messages',
         importance: isCall ? Importance.max : Importance.high,
         priority: isCall ? Priority.max : Priority.high,
@@ -273,9 +273,9 @@ Future<void> showMobileNotification({
         visibility: NotificationVisibility.public,
         autoCancel: !isCall,
         onlyAlertOnce: !isCall,
-        // Foreground/WS already plays playMessageSound; FCM/OS channel sound
-        // covers background/killed. Local toasts must stay silent or we ding twice.
-        playSound: isCall,
+        // UI visible: Dart playMessageSound already dinged — stay silent.
+        // Minimized/locked: channel must ding (HyperOS swallows FCM banners).
+        playSound: isCall || !mobileAppInForeground,
         tag: tag,
         ticker: isCall ? null : title,
         // Full-color logo shown in the shade / heads-up / lock screen.
